@@ -136,7 +136,8 @@ async function finalizeLead(sessionId: string, phone: string, data: Record<strin
     body: JSON.stringify({ partial: false, role: 'client', data: { ...data, whatsapp: phone } }),
   })
   if (!res.ok) return {}
-  const result = await res.json() as { protocol?: string }
+  const result = await res.json() as { protocol?: string; error?: string }
+  if (result.error || !result.protocol) return {}
   await supabase.rpc('merge_session_collected_data', { p_session_id: sessionId, p_patch: { _phase: 'done', protocol: result.protocol } })
   return result
 }
@@ -235,7 +236,9 @@ Deno.serve(async (req: Request) => {
       const result = await finalizeLead(sessionId, from, dataForLead)
       await sendReply(
         from,
-        `Perfeito, ${name}! 🎉 Seu pedido foi registrado${result.protocol ? ` (protocolo ${result.protocol})` : ''}. Um pintor da região vai avaliar e te enviar uma proposta em breve!`,
+        result.protocol
+          ? `Perfeito, ${name}! 🎉 Seu pedido foi registrado (protocolo ${result.protocol}). Um pintor da região vai avaliar e te enviar uma proposta em breve!`
+          : `${name}, não consegui registrar seu pedido agora. 😕 Me mande seu nome novamente em alguns minutos para eu tentar de novo.`,
         null,
       )
       return new Response(JSON.stringify({ ok: true }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
@@ -258,7 +261,9 @@ Deno.serve(async (req: Request) => {
     if (turn.ready_for_summary) {
       if (turn.collected_data.name) {
         const result = await finalizeLead(sessionId, from, turn.collected_data)
-        replyMessage = `${replyMessage}\n\nPerfeito, ${turn.collected_data.name}! 🎉 Seu pedido foi registrado${result.protocol ? ` (protocolo ${result.protocol})` : ''}. Um pintor da região vai te enviar uma proposta em breve!`
+        replyMessage = result.protocol
+          ? `${replyMessage}\n\nPerfeito, ${turn.collected_data.name}! 🎉 Seu pedido foi registrado (protocolo ${result.protocol}). Um pintor da região vai te enviar uma proposta em breve!`
+          : `${replyMessage}\n\nNão consegui registrar seu pedido agora. 😕 Me mande "enviar" em alguns minutos para eu tentar de novo.`
       } else {
         await supabase.rpc('merge_session_collected_data', { p_session_id: sessionId, p_patch: { _phase: 'awaiting_name' } })
         replyMessage = `${replyMessage}\n\nAntes de eu enviar para os pintores, qual é o seu nome? 😊`
