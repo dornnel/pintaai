@@ -24,7 +24,7 @@ Deno.serve(async (req: Request) => {
     if (checkOnly) {
       const sbPintae = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { db: { schema: 'pintae' } })
       const { data: userData } = await sbPintae.from('users')
-        .select('id, name, auth_user_id')
+        .select('id, auth_user_id')
         .eq('email', email.toLowerCase().trim())
         .maybeSingle()
 
@@ -44,7 +44,6 @@ Deno.serve(async (req: Request) => {
 
       return new Response(JSON.stringify({
         exists: true,
-        name: userData.name,
         providers,
         hasPasswordLogin: providers.includes('email'),
         hasGoogleLogin: providers.includes('google'),

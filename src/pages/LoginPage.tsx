@@ -69,7 +69,6 @@ export function LoginPage() {
     })
 
     if (check?.exists) {
-      if (check.name) setName(check.name)
       setProviders(check.providers || [])
       setStep('login')
     } else {
