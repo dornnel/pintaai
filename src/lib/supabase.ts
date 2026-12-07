@@ -15,7 +15,7 @@ export const supabase = createClient(
 
 export async function uploadMedia(file: File, sessionId: string): Promise<string | null> {
   const ext = file.name.split('.').pop()
-  const path = `requests/${sessionId}/${Date.now()}.${ext}`
+  const path = `requests/${sessionId}/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext}`
   const { error } = await supabase.storage.from('pintae-media').upload(path, file, { upsert: false })
   if (error) return null
   const { data } = supabase.storage.from('pintae-media').getPublicUrl(path)

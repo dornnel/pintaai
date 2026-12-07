@@ -54,7 +54,8 @@ Deno.serve(async (req: Request) => {
 
   try {
     const body = (await req.json()) as RequestBody
-    const { partial, role, data, step, custom_fields } = body
+    const { partial, role, data, step } = body
+    let { custom_fields } = body
     const protocol = body.protocol || generateProtocol()
 
     if (role === 'painter') {
@@ -88,6 +89,25 @@ Deno.serve(async (req: Request) => {
       return new Response(JSON.stringify({ protocol, error: error?.message }), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       })
+    }
+
+    if (!data.name?.trim() || !(data.email?.trim() || data.whatsapp)) {
+      return new Response(JSON.stringify({ error: 'name and email or whatsapp are required' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
+    // area_m2 é NUMERIC e num_rooms é INTEGER: texto livre derrubaria o insert inteiro
+    const rawArea = data.area_m2 as unknown
+    const rawRooms = data.num_rooms as unknown
+    if (typeof rawArea === 'string') {
+      custom_fields = { ...custom_fields, metragem_informada: rawArea }
+      data.area_m2 = /^\d+(\.\d+)?$/.test(rawArea) ? Number(rawArea) : undefined
+    }
+    if (typeof rawRooms === 'string') {
+      custom_fields = { ...custom_fields, ambientes: rawRooms }
+      data.num_rooms = /^\d{1,3}$/.test(rawRooms) ? Number(rawRooms) : undefined
     }
 
     // Final save — calcula estimativa real (se area_m2 ou num_rooms informado)
@@ -315,12 +335,17 @@ async function maybeAutoAssign(
   }
 
   // Update painter tracking: last_lead_received_at + atomic increment active_leads_count
-  await Promise.all(painterIds.map(painterId =>
-    supabase.rpc('increment_painter_lead_count', {
-      painter_id: painterId,
-      received_at: new Date().toISOString(),
-    })
-  ))
+  await Promise.all(painterIds.map(async painterId => {
+    const received_at = new Date().toISOString()
+    const { error } = await supabase.rpc('increment_painter_lead_count', { painter_id: painterId, received_at })
+    if (!error) return
+    // A migration 048 pode não estar aplicada: mantém a contagem sem a RPC
+    const current = (painters || []).find((p: { id: string }) => p.id === painterId) as { active_leads_count?: number } | undefined
+    await supabase.from('painters').update({
+      last_lead_received_at: received_at,
+      active_leads_count: (current?.active_leads_count || 0) + 1,
+    }).eq('id', painterId)
+  }))
 
   await supabase.from('leads').update({
     stage: 'proposal_sent',

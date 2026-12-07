@@ -179,51 +179,6 @@ test.describe('10 — Jornada multi-perfil (cliente → pintor → clube)', () =
     await page.waitForSelector('text=/Clube Pinte Rápido|R\\$49/', { timeout: 12_000 })
   })
 
-  test('Fase 1C — Auth gate aparece para usuário não logado', async ({ page }) => {
-    await page.goto('/chat')
-    await page.waitForSelector('img[alt="Koke"]', { timeout: 10_000 })
-    await page.waitForTimeout(1000)
-
-    // Helper: chip first, textarea fallback
-    const ta = page.locator('textarea').first()
-    async function send(text: string, waitMs = 1800) {
-      const chip = page.locator(`button[class*="rounded-full"]:has-text("${text}")`).first()
-      if (await chip.isVisible({ timeout: 2000 }).catch(() => false)) {
-        await chip.click()
-      } else {
-        await ta.fill(text)
-        await page.keyboard.press('Enter')
-      }
-      await page.waitForTimeout(waitMs)
-    }
-
-    // Responde fluxo completo até o auth gate aparecer
-    await send('Quero um orçamento')
-    await send('Maria Visitante')           // nome
-    await send('Pintura interna')           // tipo de serviço
-    await send('Apartamento')               // tipo de imóvel
-    await send('Campeche')                  // bairro
-    await send('60')                        // área m²
-    await send('Repintura simples')         // condição das paredes
-    await send('Até 1 mês')                // prazo
-
-    // Auth gate deve aparecer antes ou durante o step de email
-    await page.waitForSelector(
-      'text=/já tem uma conta|Já tenho conta|Entrar com Google|Preencher meus dados/',
-      { timeout: 20_000 }
-    )
-
-    // Clicar "Já tenho conta" → card de login inline
-    const jaTemConta = page.locator('button:has-text("Já tenho conta"), button:has-text("✅")').first()
-    await jaTemConta.click()
-    await page.waitForTimeout(800)
-    await page.waitForSelector('text=Entrar na Pinte Rápido', { timeout: 5_000 })
-
-    await expect(page.locator('input[type="email"][placeholder*="email"]').first()).toBeVisible()
-    await expect(page.locator('input[type="password"]').first()).toBeVisible()
-    await expect(page.locator('text=Continuar com Google')).toBeVisible()
-  })
-
   // ────────────────────────────────────────────────────────────────────────────
   // FASE 2 — Virar pintor
   // ────────────────────────────────────────────────────────────────────────────

@@ -223,6 +223,7 @@ Deno.serve(async (req: Request) => {
       JSON.stringify({
         ok: true,
         client: results[0].status,
+        client_sent: results[0].status === 'fulfilled' && results[0].value,
         admin: results.slice(1).map((r, i) => ({ email: adminEmails[i], status: r.status })),
       }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } },

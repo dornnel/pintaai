@@ -96,7 +96,7 @@ export function validateName(v: string): { ok: boolean; hint?: string } {
   if (words.length === 1 && NAME_NOISE_SINGLE.test(t)) {
     return { ok: false, hint: `"${t}" parece uma saudação, não um nome. Como você se chama de verdade? 😊` }
   }
-  if (words.length > 4) return { ok: false, hint: 'Por favor, informe só o seu nome.' }
+  if (words.length > 6) return { ok: false, hint: 'Por favor, informe só o seu nome.' }
   if (NAME_NOISE_PHRASE.test(t) && words.length > 2) {
     return { ok: false, hint: 'Parece que você digitou uma frase. Qual é o seu nome? 😊' }
   }
@@ -269,11 +269,7 @@ export function computeFieldValue(step: FlowStep, rawText: string): unknown {
   }
 
   if (step.field_key === 'role') {
-    const lower = rawText.toLowerCase()
-    // "cadastrar como pintor" / "ser pintor" / "quero me cadastrar como pintor" → painter
-    if (lower.includes('pintor') && (lower.includes('cadastr') || lower.includes('ser pintor') || lower.includes('me cadastrar'))) return 'painter'
-    if (lower.includes('🖌️') || lower.includes('quero me cadastrar')) return 'painter'
-    return 'client'
+    return isPainterIntent(rawText) ? 'painter' : 'client'
   }
 
   if (step.field_key === 'area_m2') {
@@ -283,7 +279,9 @@ export function computeFieldValue(step: FlowStep, rawText: string): unknown {
     return n > 0 ? n : undefined
   }
 
-  return rawText
+  if (step.validation_type === 'email') return rawText.trim().toLowerCase()
+
+  return rawText.trim()
 }
 
 // ─── Resolução do próximo step ───────────────────────────────────────────────
@@ -338,4 +336,150 @@ export function autoAdvance(steps: FlowStep[], fromKey: string, data: CollectedD
     return step
   }
   return step ?? null
+}
+
+export function isPainterIntent(text: string): boolean {
+  return /🖌|\b(sou|ser)\s+(um\s+)?pintor|cadastr\w*\s+(como\s+)?pintor|pintor\s+cadastrado/i.test(text)
+}
+
+export function normalizeAnswer(text: string): string {
+  return text
+    .normalize('NFD').replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export function isSkipAnswer(text: string): boolean {
+  const n = normalizeAnswer(text)
+  return ['pular', 'pular por agora', 'nao sei', 'nao sei estimar'].includes(n)
+}
+
+// Devolve o valor a gravar para uma resposta a um step de botões, ou null se não casar
+export function matchQuickReply(step: FlowStep, text: string): string | null {
+  const answer = normalizeAnswer(text)
+  if (!answer) return null
+  if (!step.quick_replies?.length || step.multi_select) return text.trim()
+
+  const options = step.quick_replies.map(raw => ({ raw, norm: normalizeAnswer(raw) }))
+  const exact = options.find(o => o.norm === answer)
+  if (exact) return exact.raw
+  if (step.field_key === 'area_m2') return /\d/.test(answer) ? text.trim() : null
+
+  const partial = options.filter(o =>
+    ` ${answer} `.includes(` ${o.norm} `) || (answer.length >= 4 && ` ${o.norm} `.includes(` ${answer} `)),
+  )
+  return partial.length === 1 ? partial[0].raw : null
+}
+
+export function stepReplies(step: FlowStep): string[] | undefined {
+  const replies = step.quick_replies ?? []
+  const canSkip = step.skippable && !step.multi_select && !replies.some(isSkipAnswer)
+  const all = canSkip ? [...replies, 'Pular'] : replies
+  return all.length ? all : undefined
+}
+
+// Inclui os steps condicionais, que branchSteps() deixa de fora da sequência
+export function findClientStep(steps: FlowStep[], fieldKey: string): FlowStep | undefined {
+  return steps.find(s => s.branch === 'client' && s.enabled !== false && s.field_key === fieldKey)
+}
+
+function conditionApplies(step: FlowStep, data: CollectedData): boolean {
+  if (!step.condition_key) return true
+  const actual = String((data as Record<string, unknown>)[step.condition_key] ?? '').toLowerCase()
+  if (!actual) return false
+  const isExteriorApartment = step.field_key === 'site_visit_preference'
+    && actual.includes('apart') && /extern|ambas/i.test(data.property_scope ?? '')
+  if (isExteriorApartment) return true
+  const clauses = (step.condition_value ?? '').split(',').map(c => c.trim().toLowerCase()).filter(Boolean)
+  if (clauses.includes(`!${actual}`)) return false
+  const positives = clauses.filter(c => !c.startsWith('!'))
+  return positives.length === 0 || positives.includes(actual)
+}
+
+const CONTACT_FIELDS = ['name', 'email']
+
+function isEmpty(value: unknown): boolean {
+  return value === undefined || value === null || value === ''
+}
+
+export function findMissingServiceStep(steps: FlowStep[], data: CollectedData): FlowStep | undefined {
+  return steps
+    .filter(s => s.branch === 'client' && s.enabled !== false)
+    .filter(s => !s.skippable && s.step_type !== 'media')
+    .filter(s => !['role', 'confirmed', 'whatsapp', ...CONTACT_FIELDS].includes(s.field_key))
+    .sort((a, b) => a.order_index - b.order_index)
+    .find(s => conditionApplies(s, data) && isEmpty(getFieldValue(s, data)))
+}
+
+// Nome e e-mail são obrigatórios para enviar, independentemente da config do admin
+export function findMissingContactStep(steps: FlowStep[], data: CollectedData): FlowStep | undefined {
+  for (const field of CONTACT_FIELDS) {
+    const value = String((data as Record<string, unknown>)[field] ?? '').trim()
+    const valid = field === 'email' ? VALIDATORS.email(value).ok : value.length >= 2
+    if (!valid) return findClientStep(steps, field) ?? fallbackContactStep(field as 'name' | 'email')
+  }
+  return undefined
+}
+
+function fallbackContactStep(field: 'name' | 'email'): FlowStep {
+  return {
+    id: `fallback_${field}`, step_key: `lead_${field}`, branch: 'client', order_index: 0,
+    active: true, enabled: true, editable: false,
+    question_template: field === 'name' ? 'Qual é o seu **nome**?' : 'Qual é o seu **e-mail**?',
+    step_type: 'text', quick_replies: null, field_key: field, validation_type: field,
+    skippable: false, use_ai_transition: false, is_core_field: true, multi_select: false,
+  }
+}
+
+export function correctionChoices(steps: FlowStep[], data: CollectedData): { field: string; label: string }[] {
+  return Object.entries(FIELD_LABELS)
+    .filter(([field]) => !isEmpty((data as Record<string, unknown>)[field]) && findClientStep(steps, field))
+    .map(([field, label]) => ({ field, label }))
+}
+
+// Limpa respostas que deixam de valer quando o dado do qual dependem muda
+export function applyCorrection(previous: CollectedData, next: CollectedData): CollectedData {
+  const result = { ...next }
+  if (previous.property_type !== next.property_type) {
+    delete result.property_scope
+    delete result.site_visit_preference
+  } else if (previous.service_type !== next.service_type) {
+    delete result.property_scope
+  }
+  const scope = inferPropertyScope(result)
+  if (scope) result.property_scope = scope
+  return result
+}
+
+function areaToNumber(value: CollectedData['area_m2']): number | null {
+  if (typeof value === 'number') return value
+  const numbers = String(value ?? '').replace(/m²|m2/gi, '').replace(/,/g, '.').match(/\d+(\.\d+)?/g)?.map(Number)
+  if (!numbers?.length) return null
+  if (numbers.length > 1) return Math.round((numbers[0] + numbers[1]) / 2)
+  return numbers[0]
+}
+
+// leads.area_m2 é NUMERIC e leads.num_rooms é INTEGER: texto livre faz o insert inteiro falhar
+export function toLeadPayload(data: CollectedData) {
+  const clean = Object.fromEntries(
+    Object.entries(data).filter(([key]) => !key.startsWith('_')),
+  ) as CollectedData
+  const rooms = String(data.num_rooms ?? '').trim()
+  const extra: Record<string, string | undefined> = {
+    property_scope: data.property_scope,
+    site_visit_preference: data.site_visit_preference,
+    surfaces: data.surfaces,
+    extras: data.extras,
+    ambientes: rooms || undefined,
+    metragem_informada: isEmpty(data.area_m2) ? undefined : String(data.area_m2),
+  }
+  const custom_fields: Record<string, string> = { ...(data.custom_fields ?? {}) }
+  for (const [key, value] of Object.entries(extra)) if (value) custom_fields[key] = value
+
+  return {
+    data: { ...clean, area_m2: areaToNumber(data.area_m2), num_rooms: /^\d{1,3}$/.test(rooms) ? Number(rooms) : null },
+    custom_fields,
+  }
 }

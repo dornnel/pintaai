@@ -9,9 +9,10 @@ interface Props {
   message: ChatMessage
   onQuickReply?: (reply: string) => void
   onQuoteSelect?: (quoteId: string) => void
+  interactive?: boolean
 }
 
-export function MessageBubble({ message, onQuickReply, onQuoteSelect }: Props) {
+export function MessageBubble({ message, onQuickReply, onQuoteSelect, interactive = true }: Props) {
   const isAgent = message.role === 'agent'
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [confirmed, setConfirmed] = useState(false)
@@ -79,7 +80,7 @@ export function MessageBubble({ message, onQuickReply, onQuoteSelect }: Props) {
         )}
 
         {/* Multi-select quick replies */}
-        {isAgent && message.multiSelect && message.quickReplies && message.quickReplies.length > 0 && (
+        {isAgent && interactive && message.multiSelect && message.quickReplies && message.quickReplies.length > 0 && (
           <div className="flex flex-col gap-2 mt-1">
             <p className="text-[11px] text-gray-400 px-0.5">Pode selecionar mais de um:</p>
             <div className="flex flex-wrap gap-2">
@@ -116,7 +117,7 @@ export function MessageBubble({ message, onQuickReply, onQuoteSelect }: Props) {
         )}
 
         {/* Single-select quick replies */}
-        {isAgent && !message.multiSelect && message.quickReplies && message.quickReplies.length > 0 && (
+        {isAgent && interactive && !message.multiSelect && message.quickReplies && message.quickReplies.length > 0 && (
           <div className="flex flex-wrap gap-2 mt-1">
             {message.quickReplies.map((reply) => (
               <button
@@ -146,15 +147,16 @@ export function MessageBubble({ message, onQuickReply, onQuoteSelect }: Props) {
   )
 }
 
-// Renders **bold** and \n line breaks
+// Renders **bold**, [links](/path) and \n line breaks
 function renderMarkdown(text: string) {
   return text.split('\n').map((line, lineIdx, arr) => (
     <span key={lineIdx}>
-      {line.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
-        part.startsWith('**') && part.endsWith('**')
-          ? <strong key={i}>{part.slice(2, -2)}</strong>
-          : <span key={i}>{part}</span>
-      )}
+      {line.split(/(\*\*[^*]+\*\*|\[[^\]]+\]\(\/[^)]*\))/g).map((part, i) => {
+        if (part.startsWith('**') && part.endsWith('**')) return <strong key={i}>{part.slice(2, -2)}</strong>
+        const link = part.match(/^\[([^\]]+)\]\((\/[^)]*)\)$/)
+        if (link) return <a key={i} href={link[2]} target="_blank" rel="noopener noreferrer" className="underline">{link[1]}</a>
+        return <span key={i}>{part}</span>
+      })}
       {lineIdx < arr.length - 1 && <br />}
     </span>
   ))

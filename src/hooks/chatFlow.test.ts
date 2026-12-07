@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
   renderTemplate, inferPropertyScope, autoAdvance,
+  correctionChoices, findClientStep, findMissingContactStep, findMissingServiceStep,
+  isPainterIntent, matchQuickReply, toLeadPayload, applyCorrection,
   type FlowStep, type CollectedData,
 } from './chatFlow'
 
@@ -97,5 +99,49 @@ describe('autoAdvance', () => {
   it('does not treat an empty string as an answer', () => {
     const resolved = autoAdvance(flow, 'q_property', { property_type: '' }, new Set())
     expect(resolved?.step_key).toBe('q_property')
+  })
+})
+
+describe('correction and submission guards', () => {
+  const area = step({ step_key: 'property_scope', field_key: 'property_scope', condition_key: 'property_type', condition_value: 'Casa' })
+  const visit = step({ step_key: 'visit_preference', field_key: 'site_visit_preference', condition_key: 'property_type', condition_value: '!Apartamento' })
+  const steps = [area, visit]
+  const data: CollectedData = { property_type: 'Casa', property_scope: 'Apenas externa', site_visit_preference: 'x' }
+
+  it('can correct conditional fields (Área, Visita técnica)', () => {
+    for (const { field } of correctionChoices(steps, data)) expect(findClientStep(steps, field)).toBeDefined()
+    expect(correctionChoices(steps, data).map(c => c.field)).toEqual(['property_scope', 'site_visit_preference'])
+  })
+
+  it('requires name and a valid e-mail before sending', () => {
+    expect(findMissingContactStep([], {})?.field_key).toBe('name')
+    expect(findMissingContactStep([], { name: 'Ana', email: 'ana@' })?.field_key).toBe('email')
+    expect(findMissingContactStep([], { name: 'Ana', email: 'ana@x.com' })).toBeUndefined()
+  })
+
+  it('asks again for answers invalidated by a property type change', () => {
+    const next = applyCorrection(data, { ...data, property_type: 'Apartamento' })
+    expect(next.site_visit_preference).toBeUndefined()
+    expect(findMissingServiceStep(steps, applyCorrection(data, { ...data, property_type: 'Loja / Comércio' }))?.field_key)
+      .toBe('site_visit_preference')
+  })
+
+  it('never sends free text to numeric lead columns', () => {
+    const { data: lead, custom_fields } = toLeadPayload({ area_m2: '25–50 m²', num_rooms: '2 quartos + sala' })
+    expect(lead.area_m2).toBe(38)
+    expect(lead.num_rooms).toBeNull()
+    expect(custom_fields).toMatchObject({ metragem_informada: '25–50 m²', ambientes: '2 quartos + sala' })
+  })
+
+  it('accepts a typed number for the area buttons', () => {
+    const s = step({ step_key: 'area_m2', field_key: 'area_m2', step_type: 'quick_reply', quick_replies: ['Até 25 m²'] })
+    expect(matchQuickReply(s, '60')).toBe('60')
+    expect(matchQuickReply(s, 'banana')).toBeNull()
+  })
+
+  it('does not treat a client looking for a painter as a painter', () => {
+    expect(isPainterIntent('preciso de um pintor')).toBe(false)
+    expect(isPainterIntent('Quero ser pintor cadastrado')).toBe(true)
+    expect(isPainterIntent('Sou pintor')).toBe(true)
   })
 })

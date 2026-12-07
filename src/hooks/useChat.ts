@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect } from 'react'
 import type { ChatMessage, BriefingData } from '../lib/types'
 import { generateSessionId } from '../lib/utils'
 import { supabase, uploadMedia } from '../lib/supabase'
@@ -6,10 +6,11 @@ import { captureTracking } from '../lib/tracking'
 import { useAuth } from '../lib/auth'
 import {
   type FlowStep, type CollectedData, type BudgetCalc,
-  KNOWN_NEIGHBORHOODS, SKIP_VALUES, VALIDATORS, EXTRACTABLE_VALIDATIONS,
-  FIELD_LABELS,
+  KNOWN_NEIGHBORHOODS, VALIDATORS, EXTRACTABLE_VALIDATIONS,
   branchSteps, getStep, setFieldValue, renderTemplate, computeFieldValue,
   resolveNext, autoAdvance, buildSummary,
+  isPainterIntent, isSkipAnswer, matchQuickReply, stepReplies, findClientStep,
+  findMissingServiceStep, findMissingContactStep, correctionChoices, applyCorrection, toLeadPayload,
 } from './chatFlow'
 
 const SESSION_KEY = 'pintae_session_id'
@@ -39,21 +40,11 @@ function delay(ms: number) {
   return new Promise<void>(resolve => setTimeout(resolve, ms))
 }
 
-function generateLocalProtocol(): string {
-  const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '')
-  const randPart = Math.random().toString(36).slice(2, 6).toUpperCase()
-  return `PT-${datePart}-${randPart}`
-}
-
-function matchesQuickReply(step: FlowStep, text: string): boolean {
-  if (!step.quick_replies || !text.trim()) return true
-  // Multi-select: joined answers like "Manchas / sujeira + Mofo" always pass
-  if (step.multi_select) return true
-  const normalized = text.toLowerCase().replace(/[✅✏️🗑️]/g, '').trim()
-  return step.quick_replies.some(qr =>
-    normalized.includes(qr.toLowerCase().replace(/[✅✏️🗑️]/g, '').trim().slice(0, 8))
-  )
-}
+const RETRY = '🔄 Tentar novamente'
+const RETRY_SEND = '🔄 Tentar enviar novamente'
+const FIX_DATA = '✏️ Corrigir algum dado'
+const BACK_TO_SUMMARY = '↩️ Voltar ao resumo'
+const SUMMARY_OK = '✅ Está certo, continuar'
 
 // ─── Hook ─────────────────────────────────────────────────────────────────────
 
@@ -63,23 +54,25 @@ export function useChat() {
   const [loading, setLoading] = useState(false)
   const [currentState, setCurrentState] = useState<string>('init')
   const [collectedData, setCollectedData] = useState<CollectedData>({})
-  const [authGateAction, setAuthGateAction] = useState<'idle' | 'google' | 'login'>('idle')
+  const [busy, setBusy] = useState(false)
   const sessionId = useRef(getOrCreateSessionId())
   const dataRef = useRef<CollectedData>({})
   const metadataRef = useRef(getBrowserMetadata())
   const prefilledFieldsRef = useRef<Set<string>>(new Set())
-  const correctionModeRef = useRef<boolean>(false)
+  const correctionModeRef = useRef(false)
+  const reviewTargetRef = useRef<'show_summary' | 'confirmation'>('show_summary')
   const stepsPromiseRef = useRef<Promise<FlowStep[]> | null>(null)
   const loadedStepsRef = useRef<FlowStep[]>([])
-  const wasLoggedInRef = useRef(Boolean(authUser))
   const currentStateRef = useRef('init')
-  // Anti-loop: detect if the same state is entered twice without user input in between
-  const lastEnteredStateRef = useRef<string>('')
-  const stateRepeatCountRef = useRef<number>(0)
+  const busyRef = useRef(false)
+  const lastDiscoveryRef = useRef<{ text: string; mediaUrls?: string[] }>({ text: '' })
 
-  const addMessage = useCallback((msg: ChatMessage) => {
-    setMessages((prev) => [...prev, msg])
-  }, [])
+  function goTo(state: string) {
+    currentStateRef.current = state
+    setCurrentState(state)
+  }
+
+  const addMessage = (msg: ChatMessage) => setMessages((prev) => [...prev, msg])
 
   function agentMessage(content: string, quickReplies?: string[], extra?: Partial<ChatMessage>) {
     const msg: ChatMessage = {
@@ -116,11 +109,11 @@ export function useChat() {
           .eq('active', true)
           .eq('enabled', true)
           .order('order_index')
-        if (error) {
-          console.error('Erro ao carregar agent_flow_steps:', error)
-          return []
+        if (error || !data?.length) {
+          stepsPromiseRef.current = null
+          throw new Error(`agent_flow_steps unavailable: ${error?.message ?? 'empty'}`)
         }
-        const steps = (data || []) as FlowStep[]
+        const steps = data as FlowStep[]
         loadedStepsRef.current = steps
         return steps
       })()
@@ -132,9 +125,6 @@ export function useChat() {
     getSteps().catch(console.error)
     saveSessionState('init', {}).catch(console.error)
   }, [])
-
-  // Keep currentStateRef in sync so closures can read the latest value
-  useEffect(() => { currentStateRef.current = currentState }, [currentState])
 
   // Session isolation: when user identity changes, start a new session so data from
   // different users never mixes in the same conversation_sessions record.
@@ -150,31 +140,7 @@ export function useChat() {
       sessionId.current = newId
       stepsPromiseRef.current = null // force reload steps for new session
     }
-  }, [authUser?.id]) // eslint-disable-line
-
-  // Detect login DURING auth_gate (password login — no page redirect)
-  useEffect(() => {
-    const justLoggedIn = !wasLoggedInRef.current && Boolean(authUser)
-    wasLoggedInRef.current = Boolean(authUser)
-    if (!justLoggedIn || currentStateRef.current !== 'auth_gate') return
-
-    const handlePostAuthLogin = async () => {
-      const data: CollectedData = { ...dataRef.current }
-      if (authUser!.name)  { data.name     = authUser!.name;  prefilledFieldsRef.current.add('name')     }
-      if (authUser!.email) { data.email    = authUser!.email; prefilledFieldsRef.current.add('email')    }
-      if (authUser!.phone) { data.whatsapp = authUser!.phone; prefilledFieldsRef.current.add('whatsapp') }
-      dataRef.current = data
-      setCollectedData(data)
-      const firstName = authUser!.name?.split(' ')[0]
-      agentMessage(`Perfeito${firstName ? `, ${firstName}` : ''}! 🎉 Identificamos seu perfil — vou preencher seus dados automaticamente.`)
-      await delay(1200)
-      const steps = await getSteps()
-      const emailStep = branchSteps(steps, 'client').find(s => s.field_key === 'email')
-      // autoAdvance will skip email + whatsapp since they're now prefilled
-      await advanceToState(emailStep?.step_key ?? 'generating_briefing', data)
-    }
-    handlePostAuthLogin().catch(console.error)
-  }, [authUser]) // eslint-disable-line
+  }, [authUser?.id])
 
   // Gera mensagem de transição via IA: reage à resposta/valor anterior e emenda a próxima pergunta
   async function callTransition(params: {
@@ -222,14 +188,15 @@ export function useChat() {
   async function savePartialLead(data: CollectedData, currentStep: string) {
     if (!data.email && !data.whatsapp) return
     try {
+      const payload = toLeadPayload(data)
       const { data: result, error } = await supabase.functions.invoke('save-lead', {
-        body: { protocol: dataRef.current._partialProtocol, partial: true, role: 'client', data, step: currentStep, custom_fields: data.custom_fields },
+        body: { protocol: dataRef.current._partialProtocol, partial: true, role: 'client', step: currentStep, ...payload },
       })
-      if (error) {
-        console.warn('Partial lead save error:', JSON.stringify(error))
+      if (error || result?.error) {
+        console.warn('Partial lead save error:', error ?? result.error)
         return
       }
-      if (result?.protocol) dataRef.current._partialProtocol = result.protocol
+      if (result?.protocol) dataRef.current = { ...dataRef.current, _partialProtocol: result.protocol }
     } catch (err) {
       console.warn('Partial lead save error:', err)
     }
@@ -251,139 +218,122 @@ export function useChat() {
     }
   }
 
-  function buildCorrectionOptions(data: CollectedData): string[] {
-    return Object.entries(FIELD_LABELS)
-      .filter(([key]) => {
-        if (key === 'role' || key === 'confirmed') return false
-        const val = (data as unknown as Record<string, unknown>)[key]
-        return val !== undefined && val !== null && val !== ''
-      })
-      .map(([, label]) => label)
-      .slice(0, 6)
-  }
-
-  // ── Avança para o próximo step (aplica auto-skip e transição via IA) ────────
-  async function advanceToState(nextKey: string, data: CollectedData, opts?: { fromStep?: FlowStep; fromValue?: string }) {
-    if (nextKey === 'correction_select') {
-      setCurrentState('correction_select')
-      saveSessionState(nextKey, data).catch(console.error)
-      const options = buildCorrectionOptions(data)
-      agentMessage('Qual dado você quer corrigir? Escolha abaixo 👇', options.length > 0 ? options : undefined)
-      return
-    }
-    if (nextKey === 'generating_briefing') {
-      setCurrentState('generating_briefing')
-      saveSessionState(nextKey, data).catch(console.error)
-      await generateBriefing(data)
-      return
-    }
-    if (nextKey === 'painter_done') {
-      setCurrentState('painter_done')
-      saveSessionState(nextKey, data).catch(console.error)
-      await saveToDatabase(data, 'painter')
-      const firstName = data.name?.split(' ')[0] || data.name
-      agentMessage(
-        `Perfeito${firstName ? `, **${firstName}**` : ''}! 🎉 Coletei suas informações.\n\nClique abaixo para finalizar seu cadastro e começar a receber pedidos nos seus bairros e especialidades.`,
-        undefined,
-        { cta: { label: '🖌️ Finalizar cadastro de pintor', href: '/seja-pintor' } },
-      )
-      // Pro plan upsell — 2 seconds later
-      await delay(2500)
-      agentMessage(
-        `🚀 **Turbine seus resultados com o Plano Pro**\n\nLeads ilimitados, PDF de orçamento profissional, perfil em destaque e Selo Verificado Pinte Rápido.\n\n**R$97/mês** · 30 dias grátis para começar`,
-        undefined,
-        { cta: { label: '⚡ Ver Plano Pro', href: '/portal/pintor/assinatura' } },
-      )
-      return
-    }
-
-    if (nextKey === 'show_summary') {
-      setCurrentState('show_summary')
-      currentStateRef.current = 'show_summary'
-      saveSessionState('show_summary', data).catch(console.error)
-      const steps = await getSteps()
-      const summary = buildSummary(steps, data)
-      agentMessage(
-        `📋 **Resumo da sua solicitação**\n\n${summary}\n\nTudo certo? Ao confirmar, vou pedir seus dados de contato para enviar o pedido aos pintores.`,
-        ['✅ Está certo, continuar', '✏️ Corrigir algum dado'],
-      )
-      return
-    }
-
+  async function askStep(step: FlowStep, fromStep?: FlowStep, fromValue?: string) {
     const steps = await getSteps()
-    const resolvedStep = autoAdvance(steps, nextKey, data, prefilledFieldsRef.current)
-    if (!resolvedStep) {
-      const branch = getStep(steps, nextKey)?.branch
-      await advanceToState(branch === 'painter' ? 'painter_done' : 'generating_briefing', data)
-      return
-    }
+    const data = dataRef.current
+    goTo(step.step_key)
+    saveSessionState(step.step_key, data).catch(console.error)
 
-    // Auth gate: intercept email step for unauthenticated users — client branch
-    // only. painter_email reuses field_key:'email' (same as the client tail's
-    // lead_email), so without the branch check this hijacked the painter flow
-    // the moment it reached the email question: it showed the client auth-gate
-    // message, and its "Preencher meus dados agora" fallback jumps to the
-    // CLIENT branch's name step — which autoAdvance then silently skips
-    // (data.name already filled, painter_name shares that field_key too) and
-    // chains straight back to this same intercept — an infinite loop with no
-    // escape, since this branch returns before ever reaching the anti-loop
-    // safety net below.
-    if (resolvedStep.field_key === 'email' && resolvedStep.branch === 'client' && !authUser) {
-      setCurrentState('auth_gate')
-      currentStateRef.current = 'auth_gate'
-      saveSessionState('auth_gate', data).catch(console.error)
-      agentMessage(
-        `${data.name ? `Ótimo, **${data.name.split(' ')[0]}**! ` : ''}Para finalizar e receber as propostas dos pintores, você já tem uma conta na Pinte Rápido?`,
-        ['✅ Já tenho conta', '🔑 Entrar com Google', '✏️ Preencher meus dados agora'],
-      )
-      return
-    }
-
-    // Anti-loop: if the same step is entered twice consecutively, bail out to the next one
-    if (resolvedStep.step_key === lastEnteredStateRef.current) {
-      stateRepeatCountRef.current += 1
-      if (stateRepeatCountRef.current >= 2) {
-        console.warn('[Koke] loop detectado em', resolvedStep.step_key, '→ avançando')
-        stateRepeatCountRef.current = 0
-        lastEnteredStateRef.current = ''
-        const bailList = branchSteps(steps, resolvedStep.branch as 'client' | 'painter')
-        const bailIdx = bailList.findIndex(s => s.step_key === resolvedStep.step_key)
-        const bailNext = bailList[bailIdx + 1]
-        if (bailNext) { await advanceToState(bailNext.step_key, data, opts); return }
-      }
-    } else {
-      stateRepeatCountRef.current = 0
-      lastEnteredStateRef.current = resolvedStep.step_key
-    }
-
-    setCurrentState(resolvedStep.step_key)
-    saveSessionState(resolvedStep.step_key, data).catch(console.error)
-
-    let message = renderTemplate(resolvedStep, steps, data, authUser?.name)
-
-    if (opts?.fromStep?.use_ai_transition) {
+    let message = renderTemplate(step, steps, data, authUser?.name).trim()
+    if (fromStep?.use_ai_transition) {
       setLoading(true)
       try {
         message = await callTransition({
-          previous_field: opts.fromStep.field_key,
-          previous_value: opts.fromValue ?? null,
+          previous_field: fromStep.field_key,
+          previous_value: fromValue ?? null,
           next_question: message,
           collected_data: data,
           user_name: authUser?.name,
         })
       } catch {
-        // fallback: mantém a pergunta padrão (já em `message`)
+        // fallback: mantém a pergunta padrão
       } finally {
         setLoading(false)
       }
     }
+    agentMessage(message, stepReplies(step), step.multi_select ? { multiSelect: true } : undefined)
+  }
 
-    const hasReplies = resolvedStep.step_type === 'quick_reply' || resolvedStep.step_type === 'media'
+  async function showCorrectionMenu() {
+    const steps = await getSteps()
+    goTo('correction_select')
+    agentMessage('Qual dado você quer corrigir? Escolha abaixo 👇', [
+      ...correctionChoices(steps, dataRef.current).map(c => c.label),
+      BACK_TO_SUMMARY,
+    ])
+  }
+
+  async function askMissingServiceStep(): Promise<boolean> {
+    const missing = findMissingServiceStep(await getSteps(), dataRef.current)
+    if (!missing) return false
+    correctionModeRef.current = true
+    await askStep(missing)
+    return true
+  }
+
+  async function showSummary() {
+    if (await askMissingServiceStep()) return
+    correctionModeRef.current = false
+    reviewTargetRef.current = 'show_summary'
+    goTo('show_summary')
+    saveSessionState('show_summary', dataRef.current).catch(console.error)
+    const summary = buildSummary(await getSteps(), dataRef.current)
     agentMessage(
-      message,
-      hasReplies ? resolvedStep.quick_replies ?? undefined : undefined,
-      hasReplies && resolvedStep.multi_select ? { multiSelect: true } : undefined,
+      `📋 **Resumo da sua solicitação**\n\n${summary}\n\nTudo certo? Em seguida vou pedir seu nome e e-mail para enviar o pedido aos pintores.`,
+      [SUMMARY_OK, FIX_DATA],
     )
+  }
+
+  async function showConfirmation() {
+    if (await askMissingServiceStep()) return
+    const steps = await getSteps()
+    const missing = findMissingContactStep(steps, dataRef.current)
+    if (missing) { await askStep(missing); return }
+    correctionModeRef.current = false
+    reviewTargetRef.current = 'confirmation'
+    const step = findClientStep(steps, 'confirmed')
+    if (!step) { await submitRequest(); return }
+    await askStep(step)
+  }
+
+  async function startContact() {
+    reviewTargetRef.current = 'confirmation'
+    const nameStep = findClientStep(await getSteps(), 'name')
+    await advanceToState(nameStep?.step_key ?? 'confirmation', dataRef.current)
+  }
+
+  // ── Avança para o próximo step (aplica auto-skip e transição via IA) ────────
+  async function advanceToState(nextKey: string, data: CollectedData, opts?: { fromStep?: FlowStep; fromValue?: string }) {
+    if (nextKey === 'correction_select') { await showCorrectionMenu(); return }
+    if (nextKey === 'show_summary') { await showSummary(); return }
+    if (nextKey === 'confirmation') { await showConfirmation(); return }
+    if (nextKey === 'review') {
+      if (reviewTargetRef.current === 'confirmation') await showConfirmation()
+      else await showSummary()
+      return
+    }
+    if (nextKey === 'generating_briefing') { await submitRequest(); return }
+    if (nextKey === 'painter_done') { await finishPainter(data); return }
+
+    const steps = await getSteps()
+    const resolvedStep = autoAdvance(steps, nextKey, data, prefilledFieldsRef.current)
+    if (!resolvedStep) {
+      const branch = getStep(steps, nextKey)?.branch
+      await advanceToState(branch === 'painter' ? 'painter_done' : 'confirmation', data)
+      return
+    }
+    if (resolvedStep.field_key === 'confirmed') { await showConfirmation(); return }
+    await askStep(resolvedStep, opts?.fromStep, opts?.fromValue)
+  }
+
+  async function finishPainter(data: CollectedData) {
+    goTo('painter_done')
+    await savePainterSession(data)
+    const firstName = data.name?.split(' ')[0]
+    agentMessage(
+      `Perfeito${firstName ? `, **${firstName}**` : ''}! 🎉 Coletei suas informações.\n\nSeu cadastro **ainda não está concluído**: toque abaixo para finalizar e começar a receber pedidos.`,
+      undefined,
+      { cta: { label: '🖌️ Finalizar cadastro de pintor', href: '/seja-pintor' } },
+    )
+    const session = sessionId.current
+    delay(2500).then(() => {
+      if (sessionId.current !== session) return
+      agentMessage(
+        `🚀 **Turbine seus resultados com o Plano Pro**\n\nLeads ilimitados, PDF de orçamento profissional, perfil em destaque e Selo Verificado Pinte Rápido.\n\n**R$97/mês** · 30 dias grátis para começar`,
+        undefined,
+        { cta: { label: '⚡ Ver Plano Pro', href: '/portal/pintor/assinatura' } },
+      )
+    })
   }
 
   // ── Inicialização da conversa ───────────────────────────────────────────────
@@ -393,9 +343,8 @@ export function useChat() {
   // texto do modelo — o servidor só devolve ready_for_summary quando o
   // checklist determinístico (agent_flow_steps) está 100% completo.
   async function runAiDiscoveryTurn(text: string, mediaUrls?: string[]) {
-    setCurrentState('ai_chat')
-    currentStateRef.current = 'ai_chat'
-    saveSessionState('ai_chat', dataRef.current).catch(console.error)
+    goTo('ai_chat')
+    lastDiscoveryRef.current = { text, mediaUrls }
     setLoading(true)
     try {
       const { data: turn, error } = await supabase.functions.invoke('agent-chat', {
@@ -404,10 +353,11 @@ export function useChat() {
           message: text || '__init__',
           action: 'chat_turn',
           channel: 'web',
+          collected_data: dataRef.current,
           media_urls: mediaUrls?.length ? mediaUrls : undefined,
         },
       })
-      if (error || !turn) throw new Error('chat_turn failed')
+      if (error || !turn?.message) throw new Error('chat_turn failed')
 
       const newData: CollectedData = { ...dataRef.current, ...(turn.collected_data as CollectedData) }
       dataRef.current = newData
@@ -415,20 +365,11 @@ export function useChat() {
       setLoading(false)
 
       if (turn.role === 'painter') {
+        newData.role = 'painter'
         agentMessage(turn.message as string)
         await delay(400)
         const steps = await getSteps()
-        const firstKey = branchSteps(steps, 'painter')[0]?.step_key ?? 'painter_done'
-        const resolvedStep = autoAdvance(steps, firstKey, newData, prefilledFieldsRef.current)
-        if (!resolvedStep) { await advanceToState('painter_done', newData); return }
-        setCurrentState(resolvedStep.step_key)
-        currentStateRef.current = resolvedStep.step_key
-        saveSessionState(resolvedStep.step_key, newData).catch(console.error)
-        agentMessage(
-          renderTemplate(resolvedStep, steps, newData, authUser?.name),
-          resolvedStep.quick_replies ?? undefined,
-          resolvedStep.multi_select ? { multiSelect: true } : undefined,
-        )
+        await advanceToState(branchSteps(steps, 'painter')[0]?.step_key ?? 'painter_done', newData)
         return
       }
 
@@ -442,9 +383,10 @@ export function useChat() {
         await delay(700)
         await advanceToState('show_summary', newData)
       }
-    } catch {
+    } catch (err) {
+      console.error('chat_turn error:', err)
       setLoading(false)
-      agentMessage('Desculpe, tive um problema para processar isso. Pode repetir? 🙏')
+      agentMessage('⚠️ Não consegui processar sua resposta. Verifique sua conexão e tente novamente.', [RETRY])
     }
   }
 
@@ -465,8 +407,8 @@ export function useChat() {
     }
 
     // Early painter intent detection from first message (before LLM extraction)
-    const isPainterIntent = text !== '__init__' && /pintor|cadastr.*pintor|ser pintor|quero pintar profission|me cadast/i.test(text)
-    if (isPainterIntent && !data.role) {
+    const wantsPainter = text !== '__init__' && isPainterIntent(text)
+    if (wantsPainter && !data.role) {
       data.role = 'painter'
       prefilled.add('role')
     }
@@ -476,19 +418,7 @@ export function useChat() {
     prefilledFieldsRef.current = prefilled
 
     if (data.role === 'painter') {
-      const firstKey = branchSteps(steps, 'painter')[0]?.step_key ?? 'painter_done'
-      const resolvedStep = autoAdvance(steps, firstKey, data, prefilled)
-      if (!resolvedStep) {
-        await advanceToState('painter_done', data)
-        return
-      }
-      setCurrentState(resolvedStep.step_key)
-      saveSessionState(resolvedStep.step_key, data).catch(console.error)
-      agentMessage(
-        renderTemplate(resolvedStep, steps, data, authUser?.name),
-        resolvedStep.quick_replies ?? undefined,
-        resolvedStep.multi_select ? { multiSelect: true } : undefined,
-      )
+      await advanceToState(branchSteps(steps, 'painter')[0]?.step_key ?? 'painter_done', data)
       return
     }
 
@@ -497,7 +427,7 @@ export function useChat() {
     if (text === '__init__' && !data.role) {
       const roleStep = branchSteps(steps, 'client').find(s => s.field_key === 'role')
       if (roleStep) {
-        setCurrentState(roleStep.step_key)
+        goTo(roleStep.step_key)
         saveSessionState(roleStep.step_key, data).catch(console.error)
         agentMessage(renderTemplate(roleStep, steps, data, authUser?.name), roleStep.quick_replies ?? undefined)
         return
@@ -526,8 +456,7 @@ export function useChat() {
       }
     }
 
-    const normalized = text.trim().toLowerCase()
-    const isSkip = !text.trim() || SKIP_VALUES.has(normalized)
+    const isSkip = !text.trim() || isSkipAnswer(text)
     if (!isSkip && step.field_key !== 'media_urls') {
       newData = setFieldValue(newData, step, text.trim())
     }
@@ -546,8 +475,8 @@ export function useChat() {
     }
 
     let nextKey = resolveNext(steps, step, text, newData)
-    // After final_notes (last service question), show full summary before requesting contact info
-    if (step.field_key === 'final_notes') nextKey = 'show_summary'
+    if (correctionModeRef.current) nextKey = 'review'
+    else if (step.field_key === 'final_notes') nextKey = 'show_summary'
     await delay(600)
     await advanceToState(nextKey, newData, { fromStep: step, fromValue: text })
   }
@@ -575,6 +504,7 @@ export function useChat() {
   async function commitFieldAndAdvance(steps: FlowStep[], step: FlowStep, rawText: string) {
     const fieldValue = computeFieldValue(step, rawText)
     let newData = setFieldValue(dataRef.current, step, fieldValue) as CollectedData
+    if (correctionModeRef.current) newData = applyCorrection(dataRef.current, newData)
 
     dataRef.current = newData
     setCollectedData(newData)
@@ -589,12 +519,11 @@ export function useChat() {
       return
     }
 
-    const inCorrection = correctionModeRef.current
-    correctionModeRef.current = false
-    const nextKey = inCorrection ? 'confirmation' : resolveNext(steps, step, rawText, newData)
+    const nextKey = correctionModeRef.current ? 'review' : resolveNext(steps, step, rawText, newData)
 
-    if (step.branch === 'client' && step.field_key === 'whatsapp') {
-      savePartialLead(newData, nextKey).catch(console.warn)
+    if (step.branch === 'client' && (step.field_key === 'email' || step.field_key === 'whatsapp')) {
+      await savePartialLead(newData, nextKey)
+      newData = dataRef.current
     }
 
     setLoading(true)
@@ -622,19 +551,160 @@ export function useChat() {
     await advanceToState(nextKey, newData, { fromStep: step, fromValue: rawText })
   }
 
-  async function generateBriefing(data: CollectedData) {
-    agentMessage('Processando seu pedido...', undefined)
+  async function submitRequest() {
+    const steps = await getSteps()
+    if (await askMissingServiceStep()) return
+    const missingContact = findMissingContactStep(steps, dataRef.current)
+    if (missingContact) {
+      agentMessage('Falta só um detalhe antes de enviar. 😊')
+      await askStep(missingContact)
+      return
+    }
+
+    const data = dataRef.current
+    const payload = toLeadPayload(data)
+    goTo('generating_briefing')
+    saveSessionState('generating_briefing', data).catch(console.error)
+    agentMessage('Enviando seu pedido...')
     setLoading(true)
 
-    // SALVA NO DB PRIMEIRO — independente de a AI funcionar
-    const { protocol, calc } = await saveToDatabase(data, 'client')
+    const saved = await saveLead(data)
+    if (!saved) {
+      setLoading(false)
+      goTo('send_failed')
+      saveSessionState('send_failed', data).catch(console.error)
+      agentMessage(
+        '❌ **Seu pedido ainda não foi enviado.**\n\nTivemos um problema ao registrar. Suas respostas continuam aqui: tente novamente em instantes.',
+        [RETRY_SEND, FIX_DATA],
+      )
+      return
+    }
 
+    const { protocol, calc } = saved
+    const emailSent = await sendConfirmationEmail(payload.data, protocol, calc)
+    await logSubmission(payload.data, protocol)
+    const briefingData = await buildBriefing(payload.data, calc)
+
+    goTo('briefing_ready')
+    const emailLine = emailSent
+      ? `Quando um pintor enviar uma proposta, você será avisado pelo e-mail **${data.email}**.`
+      : `⚠️ Não conseguimos enviar o e-mail de confirmação para **${data.email}**. Seu pedido está registrado: **guarde o protocolo**.`
+    agentMessage(
+      `✅ **Pedido enviado com sucesso!**\n\nProtocolo: **${protocol}**\n\nSeu pedido no ${data.neighborhood} foi registrado. ${emailLine}`,
+      undefined,
+      { briefing: briefingData },
+    )
+    setLoading(false)
+
+    // Clube upsell — delayed so it doesn't compete with the success message
+    const session = sessionId.current
+    delay(3500).then(() => {
+      if (sessionId.current !== session) return
+      agentMessage(
+        `💡 **Quer garantir o melhor resultado?**\n\nMembros do **Clube Pinte Rápido** têm:\n• Prévia da pintura com IA antes de contratar\n• Pintores parceiros certificados com prioridade\n• Acompanhamento exclusivo da nossa equipe durante a obra\n\n**R$49/mês** · 10 gerações de IA incluídas`,
+        undefined,
+        { cta: { label: '👑 Conhecer o Clube — R$49/mês', href: '/clube' } },
+      )
+    })
+  }
+
+  async function saveLead(data: CollectedData): Promise<{ protocol: string; calc: BudgetCalc | null } | null> {
+    try {
+      const payload = toLeadPayload(data)
+      const trackingData = await captureTracking().catch(() => ({}))
+      const { data: result, error } = await supabase.functions.invoke('save-lead', {
+        body: {
+          protocol: data._partialProtocol, partial: false, role: 'client',
+          data: { ...payload.data, tracking_data: trackingData }, custom_fields: payload.custom_fields,
+        },
+      })
+      // save-lead responde 200 mesmo quando o insert falha, com `error` no corpo
+      if (error || result?.error || !result?.protocol) {
+        console.error('save-lead error:', error ?? result?.error)
+        return null
+      }
+      return { protocol: result.protocol, calc: result.calc ?? null }
+    } catch (err) {
+      console.error('save-lead error:', err)
+      return null
+    }
+  }
+
+  async function sendConfirmationEmail(data: ReturnType<typeof toLeadPayload>['data'], protocol: string, calc: BudgetCalc | null): Promise<boolean> {
+    try {
+      const { data: resp, error } = await supabase.functions.invoke('send-notification-email', {
+        body: {
+          to: data.email,
+          name: data.name,
+          protocol,
+          neighborhood: data.neighborhood || '',
+          service_type: data.service_type || '',
+          summary: buildSummary(await getSteps(), dataRef.current),
+          calc_price_min: calc?.estimated_min,
+          calc_price_max: calc?.estimated_max,
+          area_m2: data.area_m2,
+          num_rooms: data.num_rooms,
+        },
+      })
+      if (error || resp?.error || resp?.client_sent === false) {
+        console.error('[Email] not sent:', error ?? resp)
+        return false
+      }
+      await supabase.from('leads').update({ email_confirmation_sent: true }).eq('protocol', protocol)
+      return true
+    } catch (err) {
+      console.error('[Email] error:', err)
+      return false
+    }
+  }
+
+  async function logSubmission(data: ReturnType<typeof toLeadPayload>['data'], protocol: string) {
+    try {
+      await supabase.from('conversation_sessions').upsert({
+        session_id: sessionId.current,
+        user_identifier: data.whatsapp || data.email || sessionId.current,
+        channel: 'web',
+        role_detected: 'client',
+        current_state: 'briefing_ready',
+        collected_data: { ...data, _metadata: metadataRef.current, protocol },
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'session_id' })
+      await supabase.from('messages').insert({
+        session_id: sessionId.current,
+        channel: 'web',
+        direction: 'inbound',
+        body: JSON.stringify({ ...data, protocol }),
+        ai_intent: 'lead_captured:client',
+        metadata: { collected: data, protocol, browser: metadataRef.current },
+      })
+    } catch (err) {
+      console.error('Submission log error:', err)
+    }
+  }
+
+  async function savePainterSession(data: CollectedData) {
+    try {
+      await supabase.from('conversation_sessions').upsert({
+        session_id: sessionId.current,
+        user_identifier: data.whatsapp || data.email || sessionId.current,
+        channel: 'web',
+        role_detected: 'painter',
+        current_state: 'painter_registered',
+        collected_data: { ...data, _metadata: metadataRef.current },
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'session_id' })
+    } catch (err) {
+      console.error('Painter session save error:', err)
+    }
+  }
+
+  async function buildBriefing(data: ReturnType<typeof toLeadPayload>['data'], calc: BudgetCalc | null): Promise<BriefingData> {
     let briefingData: BriefingData | null = null
     try {
       const { data: fnData } = await supabase.functions.invoke('agent-chat', {
         body: {
           session_id: sessionId.current,
-          message: `Gere um briefing técnico para: bairro=${data.neighborhood}, imóvel=${data.property_type}, serviço=${data.service_type}, paredes=${data.wall_condition}, prazo=${data.deadline}, material=${data.material}, mídias=${data.media_urls?.length || 0}`,
+          message: 'Gere um briefing técnico.',
           history: [],
           media_urls: data.media_urls,
           action: 'generate_briefing',
@@ -647,321 +717,226 @@ export function useChat() {
       console.warn('Briefing AI indisponível, usando fallback local:', err)
     }
 
-    // Fallback local se AI falhou
-    if (!briefingData) {
-      briefingData = {
-        resumo_cliente: `Pintura ${data.service_type?.toLowerCase()} em ${data.property_type?.toLowerCase()} no ${data.neighborhood}.`,
-        briefing_tecnico: `Serviço: ${data.service_type}. Local: ${data.property_type} no ${data.neighborhood}. Estado das paredes: ${data.wall_condition}. Prazo: ${data.deadline}. Material: ${data.material}.`,
-        tipo_servico: data.service_type || 'residential',
-        superficies: ['paredes internas'],
-        estado_parede: data.wall_condition || 'unknown',
-        metragem_estimada_m2: undefined,
-        confianca_metragem: 'baixa',
-        preco_min_estimado: undefined,
-        preco_max_estimado: undefined,
-        confianca_preco: 'baixa',
-        materiais_recomendados: [],
-        perguntas_faltantes: [],
-        riscos: [],
-        observacoes_para_pintor: `Prazo: ${data.deadline}. Material ${data.material?.toLowerCase()}.`,
-      }
+    briefingData ??= {
+      resumo_cliente: `${data.service_type} em ${data.property_type} no ${data.neighborhood}.`,
+      briefing_tecnico: `Serviço: ${data.service_type}. Local: ${data.property_type} no ${data.neighborhood}. Estado das paredes: ${data.wall_condition}. Prazo: ${data.deadline}. Material: ${data.material}.`,
+      tipo_servico: data.service_type || 'residential',
+      superficies: data.surfaces ? data.surfaces.split(' + ') : [],
+      estado_parede: data.wall_condition || 'unknown',
+      confianca_metragem: 'baixa',
+      confianca_preco: 'baixa',
+      materiais_recomendados: [],
+      perguntas_faltantes: [],
+      riscos: [],
+      observacoes_para_pintor: `Prazo: ${data.deadline}. Material: ${data.material}.`,
     }
 
-    // Estimativa REAL calculada pelo motor de regras (sobrepõe valores da IA/fallback)
+    // Estimativa calculada pelo motor de regras sobrepõe valores da IA/fallback
     if (calc) {
       briefingData.preco_min_estimado = calc.estimated_min
       briefingData.preco_max_estimado = calc.estimated_max
       briefingData.confianca_preco = calc.confidence_label === 'média' ? 'media' : calc.confidence_label
     }
-    if (data.area_m2) {
-      const numericArea = typeof data.area_m2 === 'number' ? data.area_m2 : undefined
-      if (numericArea) {
-        briefingData.metragem_estimada_m2 = numericArea
-        briefingData.confianca_metragem = 'alta'
-      }
-    }
-
-    setCurrentState('briefing_ready')
-    agentMessage(
-      `✅ **Pedido enviado com sucesso!**\n\nProtocolo: **${protocol}**\n\nSeu pedido foi encaminhado para pintores próximos ao ${data.neighborhood}. Quando um pintor enviar uma proposta, você será notificado pelo e-mail **${data.email}**.`,
-      undefined,
-      { briefing: briefingData },
-    )
-    setLoading(false)
-
-    // Clube upsell — delayed so it doesn't compete with the success message
-    await delay(3500)
-    agentMessage(
-      `💡 **Quer garantir o melhor resultado?**\n\nMembros do **Clube Pinte Rápido** têm:\n• Prévia da pintura com IA antes de contratar\n• Pintores parceiros certificados com prioridade\n• Acompanhamento exclusivo da nossa equipe durante a obra\n\n**R$49/mês** · 10 gerações de IA incluídas`,
-      undefined,
-      { cta: { label: '👑 Conhecer o Clube — R$49/mês', href: '/clube' } },
-    )
-  }
-
-  async function saveToDatabase(data: CollectedData, role: 'client' | 'painter'): Promise<{ protocol: string; calc: BudgetCalc | null }> {
-    let protocol = dataRef.current._partialProtocol || generateLocalProtocol()
-    let calc: BudgetCalc | null = null
-
-    try {
-      if (role === 'client') {
-        const trackingData = await captureTracking()
-        const { data: result, error } = await supabase.functions.invoke('save-lead', {
-          body: { protocol: dataRef.current._partialProtocol, partial: false, role: 'client', data: { ...data, tracking_data: trackingData }, custom_fields: data.custom_fields },
-        })
-        if (error) {
-          console.error('save-lead error:', JSON.stringify(error))
-        } else if (result?.protocol) {
-          protocol = result.protocol
-          calc = result.calc ?? null
-        }
-      }
-
-      // Final session upsert with full collected data
-      await supabase.from('conversation_sessions').upsert({
-        session_id: sessionId.current,
-        user_identifier: data.whatsapp || data.email || sessionId.current,
-        channel: 'web',
-        role_detected: role,
-        current_state: role === 'client' ? 'briefing_ready' : 'painter_registered',
-        collected_data: { ...data, _metadata: metadataRef.current, protocol },
-        updated_at: new Date().toISOString(),
-      }, { onConflict: 'session_id' })
-
-      if (role === 'client' && data.email) {
-        const emailPayload = {
-          to: data.email,
-          name: data.name || 'Cliente',
-          protocol,
-          neighborhood: data.neighborhood || '',
-          service_type: data.service_type || '',
-          summary: `Nome: ${data.name}\nEmail: ${data.email}\nWhatsApp: ${data.whatsapp}\nBairro: ${data.neighborhood} · ${data.property_type}\nServiço: ${data.service_type}\nParedes: ${data.wall_condition}\nPrazo: ${data.deadline} · Material: ${data.material}${data.final_notes ? `\nObservações: ${data.final_notes}` : ''}`,
-          calc_price_min: calc?.estimated_min,
-          calc_price_max: calc?.estimated_max,
-          area_m2: data.area_m2,
-          num_rooms: data.num_rooms,
-        }
-        console.log('[Email] sending to:', data.email, 'protocol:', protocol)
-
-        try {
-          const { data: resp, error: emailErr } = await supabase.functions.invoke('send-notification-email', { body: emailPayload })
-          if (emailErr) {
-            console.error('[Email] supabase invoke error:', emailErr)
-            // Fallback: fetch direto
-            const url = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/send-notification-email`
-            const fallback = await fetch(url, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-              },
-              body: JSON.stringify(emailPayload),
-            })
-            const fallbackData = await fallback.json()
-            console.log('[Email] fallback result:', fallbackData)
-          } else {
-            console.log('[Email] sent ok:', resp)
-          }
-          await supabase.from('leads').update({ email_confirmation_sent: true }).eq('protocol', protocol)
-        } catch (emailCatchErr) {
-          console.error('[Email] catch error:', emailCatchErr)
-        }
-      }
-
-      await supabase.from('messages').insert({
-        session_id: sessionId.current,
-        channel: 'web',
-        direction: 'inbound',
-        body: JSON.stringify({ ...data, protocol }),
-        ai_intent: `lead_captured:${role}`,
-        metadata: { collected: data, protocol, browser: metadataRef.current },
-      })
-    } catch (err) {
-      console.error('DB save error:', err)
-    }
-
-    return { protocol, calc }
+    return briefingData
   }
 
   // ── Função principal: processa a resposta do usuário ────────────────────────
-  const sendMessage = useCallback(async (text: string, files?: File[]) => {
-    let mediaUrls: string[] = []
-    if (files && files.length > 0) {
-      setLoading(true)
-      try {
-        const urls = await Promise.all(files.map((f) => uploadMedia(f, sessionId.current)))
-        mediaUrls = urls.filter(Boolean) as string[]
-      } catch (err) {
-        console.error('Upload de mídia falhou:', err)
-        agentMessage('Não consegui enviar esse arquivo agora. 😕 Pode tentar de novo, ou seguir sem ele por enquanto?')
-      } finally {
-        setLoading(false)
-      }
-    }
+  async function handleInput(input: string, mediaUrls: string[]) {
+    const state = currentStateRef.current
+    let text = input
 
-    if (text !== '__init__') {
-      userMessage(text, mediaUrls.length > 0 ? mediaUrls : undefined)
-    }
-
-    if (text === '__init__' || currentState === 'init') {
-      await handleInit(text)
-      return
-    }
-
-    // Correção de campo específico: usuário escolhe qual dado quer corrigir
-    if (currentState === 'correction_select') {
-      const steps = await getSteps()
-      const selected = Object.entries(FIELD_LABELS).find(([, label]) =>
-        text.trim() === label || text.includes(label.replace(/^.\s/, ''))
-      )
-      if (selected) {
-        const [fieldKey] = selected
-        const targetStep = branchSteps(steps, 'client').find(s => s.field_key === fieldKey)
-        if (targetStep) {
-          correctionModeRef.current = true
-          setCurrentState(targetStep.step_key)
-          const msg = renderTemplate(targetStep, steps, dataRef.current, authUser?.name)
-          agentMessage(msg, targetStep.step_type === 'quick_reply' ? targetStep.quick_replies ?? undefined : undefined)
-          return
-        }
-      }
-      const options = buildCorrectionOptions(dataRef.current)
-      agentMessage('Qual dado você quer corrigir? 👆', options.length > 0 ? options : undefined)
-      return
-    }
-
-    // Fase de descoberta conduzida pelo motor conversacional (chat_turn)
-    if (currentState === 'ai_chat') {
-      await runAiDiscoveryTurn(text, mediaUrls)
-      return
-    }
-
-    // Auth gate: user choosing how to proceed before email/phone
-    if (currentState === 'auth_gate') {
-      if (/google/i.test(text) || text.includes('🔑')) {
-        setAuthGateAction('google')
-        return
-      }
-      if (/tenho conta|já tenho|✅/i.test(text)) {
-        setAuthGateAction('login')
-        agentMessage('Faça login abaixo 👇 Preencheremos tudo automaticamente depois!')
-        return
-      }
-      // "Preencher meus dados" → collect name first, then email + whatsapp
-      setLoading(true)
-      const steps = await getSteps()
-      setLoading(false)
-      const nameStep = branchSteps(steps, 'client').find(s => s.field_key === 'name')
-      if (nameStep) await advanceToState(nameStep.step_key, dataRef.current)
-      return
-    }
-
-    // Summary shown before contact info — user confirms or corrects
-    if (currentState === 'show_summary') {
-      if (/corrigi|corrigir|✏️/i.test(text)) {
-        await advanceToState('correction_select', dataRef.current)
-        return
-      }
-      // Confirmed → show auth gate for non-logged users, else proceed to contact steps
-      if (!authUser) {
-        setCurrentState('auth_gate')
-        currentStateRef.current = 'auth_gate'
-        saveSessionState('auth_gate', dataRef.current).catch(console.error)
-        agentMessage(
-          'Para enviar seu pedido para os pintores, você precisa de uma conta. Como prefere continuar?',
-          ['✅ Já tenho conta', '🔑 Entrar com Google', '✏️ Criar conta e preencher dados'],
-        )
-      } else {
-        const stepsForSummary = await getSteps()
-        const nameStep = branchSteps(stepsForSummary, 'client').find(s => s.field_key === 'name')
-        await advanceToState(nameStep?.step_key ?? 'lead_name', dataRef.current)
-      }
-      return
-    }
-
-    // Terminal state: briefing was already sent — guide to account and don't stall
-    if (currentState === 'briefing_ready') {
-      setLoading(true)
-      await delay(600)
-      setLoading(false)
-      agentMessage(
-        `Seu pedido já foi registrado com sucesso! 🎉\n\n` +
-        `Para acompanhar as propostas dos pintores, crie sua conta grátis ou faça login — ` +
-        `as propostas ficam disponíveis na sua área do cliente.\n\n` +
-        `Você receberá um e-mail quando um pintor enviar uma proposta para você avaliar. ` +
-        `Para iniciar um novo pedido, clique em "Nova solicitação" abaixo. 👇`
-      )
+    if (text === '__init__' || state === 'init') {
+      await handleInit(text === RETRY ? '__init__' : text)
       return
     }
 
     const steps = await getSteps()
-    const step = getStep(steps, currentState)
-    if (!step) return
+    const step = getStep(steps, state)
 
-    // ── STEPS DE MÍDIA ────────────────────────────────────────────────────────
+    // Anexo sem texto fora das etapas de mídia: guarda o arquivo e repete a pergunta
+    if (!text.trim() && state !== 'ai_chat' && step?.step_type !== 'media') {
+      if (mediaUrls.length === 0) return
+      dataRef.current = { ...dataRef.current, media_urls: [...(dataRef.current.media_urls ?? []), ...mediaUrls] }
+      setCollectedData(dataRef.current)
+      agentMessage('📸 Recebi e anexei ao seu pedido!')
+      if (step) await askStep(step)
+      else if (state === 'show_summary') await showSummary()
+      else if (state === 'correction_select') await showCorrectionMenu()
+      return
+    }
+
+    if (text === RETRY && state !== 'ai_chat') {
+      if (state === 'generating_briefing') await submitRequest()
+      else if (step) await askStep(step)
+      else await advanceToState('review', dataRef.current)
+      return
+    }
+
+    if (state === 'correction_select') {
+      if (text === BACK_TO_SUMMARY) { await advanceToState('review', dataRef.current); return }
+      const wanted = text.trim().toLowerCase()
+      const choice = correctionChoices(steps, dataRef.current).find(c =>
+        c.label === text.trim() || c.label.toLowerCase().includes(wanted),
+      )
+      const target = choice && findClientStep(steps, choice.field)
+      if (!target) { await showCorrectionMenu(); return }
+      correctionModeRef.current = true
+      await askStep(target)
+      return
+    }
+
+    if (state === 'ai_chat') {
+      if (/^outro bairro$/i.test(text.trim())) {
+        agentMessage('Qual é o nome do **bairro**?')
+        return
+      }
+      if (text === RETRY) {
+        const last = lastDiscoveryRef.current
+        await runAiDiscoveryTurn(last.text, last.mediaUrls)
+        return
+      }
+      await runAiDiscoveryTurn(text, mediaUrls)
+      return
+    }
+
+    if (state === 'show_summary') {
+      if (/corrig|✏|\bn[aã]o\b|errad/i.test(text)) { await showCorrectionMenu(); return }
+      if (/certo|continuar|confirm|✅|\b(sim|ok|isso|pode)\b/i.test(text)) { await startContact(); return }
+      agentMessage('Está tudo certo com o resumo?', [SUMMARY_OK, FIX_DATA])
+      return
+    }
+
+    if (step?.field_key === 'confirmed' || state === 'send_failed') {
+      if (/corrig|✏|errad/i.test(text)) {
+        reviewTargetRef.current = 'confirmation'
+        await showCorrectionMenu()
+        return
+      }
+      if (!/\bn[aã]o\b/i.test(text) && /confirm|enviar|✅|🔄|\b(sim|ok|pode)\b/i.test(text)) {
+        await submitRequest()
+        return
+      }
+      agentMessage(
+        'Posso enviar seu pedido para os pintores?',
+        state === 'send_failed' ? [RETRY_SEND, FIX_DATA] : step?.quick_replies ?? undefined,
+      )
+      return
+    }
+
+    if (state === 'briefing_ready') {
+      agentMessage(
+        `Seu pedido já foi registrado! 🎉\n\nPara acompanhar as propostas, crie sua conta grátis ou faça login no quadro acima. Para um novo pedido, toque em "Nova solicitação".`,
+      )
+      return
+    }
+
+    if (state === 'painter_done') {
+      agentMessage('Para concluir seu cadastro de pintor, toque no botão abaixo. 👇', undefined, {
+        cta: { label: '🖌️ Finalizar cadastro de pintor', href: '/seja-pintor' },
+      })
+      return
+    }
+
+    if (!step) { await advanceToState('review', dataRef.current); return }
+
     if (step.step_type === 'media') {
       await handleMediaStep(steps, step, text, mediaUrls)
       return
     }
 
-    // ── VALIDAÇÃO DE TEXTO LIVRE ─────────────────────────────────────────────
+    if (step.skippable && isSkipAnswer(text)) {
+      await commitFieldAndAdvance(steps, step, 'pular')
+      return
+    }
+
+    if (step.field_key === 'neighborhood') {
+      if (/^outro( bairro)?$/i.test(text.trim())) {
+        agentMessage('Qual é o nome do **bairro**?')
+        return
+      }
+      const known = KNOWN_NEIGHBORHOODS.find(b => text.toLowerCase().includes(b.toLowerCase()))
+      const value = known ?? (text.trim().length > 2 && !text.includes('?') ? text.trim() : null)
+      if (value) { await commitFieldAndAdvance(steps, step, value); return }
+    }
+
     if (step.step_type === 'text' && step.validation_type !== 'none') {
       const validation = await validateStep(step, text)
       if (!validation.ok) {
-        agentMessage(validation.hint || 'Não entendi, pode tentar de novo? 😊')
+        agentMessage(validation.hint || 'Não entendi, pode tentar de novo? 😊', stepReplies(step))
         return
       }
       text = validation.value ?? text
     }
 
-    // ── VALIDAÇÃO DE QUICK REPLY ─────────────────────────────────────────────
-    if (step.step_type === 'quick_reply' && !matchesQuickReply(step, text)) {
-      if (step.field_key === 'neighborhood') {
-        const normalized = text.toLowerCase()
-        const match = KNOWN_NEIGHBORHOODS.find(b => normalized.includes(b.toLowerCase()))
-        const free = match || (text.trim().length > 2 && !text.includes('?') ? text.trim() : null)
-        if (free) {
-          await commitFieldAndAdvance(steps, step, free)
-          return
-        }
+    if (step.step_type === 'quick_reply') {
+      const value = matchQuickReply(step, text)
+      if (value === null) {
+        agentMessage('Por favor, escolha uma das opções abaixo. 👇', stepReplies(step), step.multi_select ? { multiSelect: true } : undefined)
+        return
       }
-      setLoading(true)
-      setTimeout(() => {
-        agentMessage('Por favor, escolha uma das opções acima. 👆', step.quick_replies ?? undefined)
-        setLoading(false)
-      }, 300)
-      return
+      text = value
     }
 
-    // ── SALVAR CAMPO E AVANÇAR ───────────────────────────────────────────────
     await commitFieldAndAdvance(steps, step, text)
-  }, [currentState]) // eslint-disable-line react-hooks/exhaustive-deps
+  }
 
-  const reset = useCallback(() => {
+  async function sendMessage(text: string, files?: File[]) {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    try {
+      let mediaUrls: string[] = []
+      if (files?.length) {
+        setLoading(true)
+        const results = await Promise.all(files.map((f) => uploadMedia(f, sessionId.current).catch(() => null)))
+        mediaUrls = results.filter((url): url is string => Boolean(url))
+        setLoading(false)
+        const failed = files.length - mediaUrls.length
+        if (failed > 0) {
+          agentMessage(`⚠️ ${failed} arquivo(s) não foram enviados. Tente anexar novamente.`)
+          if (mediaUrls.length === 0 && !text.trim()) return
+        }
+      }
+
+      if (text !== '__init__') userMessage(text, mediaUrls.length > 0 ? mediaUrls : undefined)
+      await handleInput(text, mediaUrls)
+    } catch (err) {
+      console.error('[Koke] flow error:', err)
+      setLoading(false)
+      agentMessage('⚠️ Algo deu errado por aqui. Verifique sua conexão e tente novamente.', [RETRY])
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }
+
+  function reset() {
+    if (busyRef.current) return
     sessionId.current = generateSessionId()
     localStorage.setItem(SESSION_KEY, sessionId.current)
     metadataRef.current = getBrowserMetadata()
     dataRef.current = {}
     prefilledFieldsRef.current = new Set()
     correctionModeRef.current = false
+    reviewTargetRef.current = 'show_summary'
     setCollectedData({})
     setMessages([])
-    setCurrentState('init')
-  }, [])
+    goTo('init')
+    sendMessage('__init__')
+  }
 
-  const currentInputType = currentState !== 'init'
-    ? (getStep(loadedStepsRef.current, currentState)?.step_type || 'text')
-    : 'text'
+  const currentStep = getStep(loadedStepsRef.current, currentState)
 
   return {
     messages,
     loading,
+    busy,
     sendMessage,
     reset,
     sessionId: sessionId.current,
     collectedData,
     currentState,
-    currentInputType,
-    authGateAction,
-    clearAuthGateAction: () => setAuthGateAction('idle'),
+    currentInputType: currentStep?.step_type ?? 'text',
+    currentValidation: currentStep?.validation_type ?? 'none',
   }
 }
