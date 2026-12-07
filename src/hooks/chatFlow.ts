@@ -62,21 +62,6 @@ export interface BudgetCalc {
   explanation: string
 }
 
-// ─── Mapa de chips da home → service_type pré-preenchido ─────────────────────
-export const CHIP_TO_SERVICE: Record<string, string> = {
-  'pintar sala e quartos': 'Pintura interna',
-  'sala e quartos': 'Pintura interna',
-  'fachada externa': 'Fachada / Externa',
-  'fachada': 'Fachada / Externa',
-  'pintura pós-obra': '1ª pintura (imóvel novo)',
-  'pós-obra': '1ª pintura (imóvel novo)',
-  'pos-obra': '1ª pintura (imóvel novo)',
-  'mural artístico': 'Textura / Grafiato',
-  'mural': 'Textura / Grafiato',
-  'parede com mofo': 'Pintura interna',
-  'enviar fotos': 'Pintura interna',
-}
-
 // Bairros conhecidos para fuzzy match em texto livre
 export const KNOWN_NEIGHBORHOODS = ['Campeche', 'Rio Tavares', 'Armação', 'Morro das Pedras', 'Pântano do Sul', 'Costeira', 'Ribeirão da Ilha', 'Tapera']
 

@@ -1,4 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { corsHeaders } from '../_shared/cors.ts'
+import { sendEmail } from '../_shared/email.ts'
 
 const supabase = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -6,48 +8,7 @@ const supabase = createClient(
   { db: { schema: 'pintae' } },
 )
 
-const BREVO_API_KEY = Deno.env.get('BREVO_API_KEY') || ''
-const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY') || ''
-const FROM_NAME = 'Pinte Rápido Floripa'
-const FROM_EMAIL = 'noreply@agenscia.com'
 const APP_URL = 'https://pintai.agenscia.com'
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-}
-
-async function sendEmail(to: string, toName: string, subject: string, html: string): Promise<boolean> {
-  if (BREVO_API_KEY) {
-    try {
-      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
-        method: 'POST',
-        headers: { 'api-key': BREVO_API_KEY, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sender: { name: FROM_NAME, email: FROM_EMAIL },
-          to: [{ email: to, name: toName }],
-          subject,
-          htmlContent: html,
-        }),
-      })
-      if (res.ok) return true
-      console.error('Brevo error:', await res.text())
-    } catch (e) { console.error('Brevo failed:', e) }
-  }
-  if (RESEND_API_KEY) {
-    try {
-      const res = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ from: `${FROM_NAME} <${FROM_EMAIL}>`, to, subject, html }),
-      })
-      if (res.ok) return true
-      console.error('Resend error:', await res.text())
-    } catch (e) { console.error('Resend failed:', e) }
-  }
-  console.warn('No email provider configured')
-  return false
-}
 
 function buildPainterEmail(params: {
   painterName: string
@@ -118,7 +79,7 @@ function buildPainterEmail(params: {
 
     <hr style="border:none;border-top:1px solid #eee;margin:20px 0">
     <p style="color:#bbb;font-size:11px;text-align:center;margin:0">
-      Pintai Floripa · pintai.agenscia.com · Florianópolis, SC<br>
+      Pinte Rápido Floripa · pintai.agenscia.com · Florianópolis, SC<br>
       Para gerenciar notificações, acesse seu perfil no portal do pintor.
     </p>
   </div>

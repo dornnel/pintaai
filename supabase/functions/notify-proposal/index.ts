@@ -1,12 +1,10 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { corsHeaders } from '../_shared/cors.ts'
+import { sendEmail, getAdminEmails } from '../_shared/email.ts'
 
-const BREVO_API_KEY = Deno.env.get('BREVO_API_KEY') || ''
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || ''
 const SUPABASE_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || ''
-const FROM_NAME = 'Pinte Rápido Floripa'
-const FROM_EMAIL = 'noreply@agenscia.com'
 const APP_URL = 'https://pintai.agenscia.com'
-const FALLBACK_ADMIN_EMAIL = 'andre@agenscia.com'
 
 interface Payload {
   client_email: string
@@ -29,44 +27,7 @@ function formatBRL(v: number) {
   return v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 })
 }
 
-async function sendEmail(to: string, toName: string, subject: string, html: string): Promise<boolean> {
-  if (!BREVO_API_KEY) { console.warn('No BREVO_API_KEY'); return false }
-  try {
-    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      headers: { 'api-key': BREVO_API_KEY, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        sender: { name: FROM_NAME, email: FROM_EMAIL },
-        to: [{ email: to, name: toName }],
-        subject,
-        htmlContent: html,
-      }),
-    })
-    if (res.ok) return true
-    console.error('Brevo error:', await res.text())
-  } catch (err) { console.error('Brevo send failed:', err) }
-  return false
-}
-
-async function getAdminEmails(sb: ReturnType<typeof createClient>): Promise<string[]> {
-  try {
-    const { data: setting } = await sb.from('platform_settings').select('value').eq('key', 'admin_notification_emails').maybeSingle()
-    if (setting?.value) {
-      const raw = typeof setting.value === 'string' ? setting.value.replace(/^"|"$/g, '') : String(setting.value)
-      const emails = raw.split(',').map((e: string) => e.trim()).filter((e: string) => e.includes('@'))
-      if (emails.length > 0) return emails
-    }
-    const { data: admins } = await sb.from('users').select('email').eq('role', 'admin')
-    if (admins?.length) return admins.map((a: { email: string }) => a.email).filter(Boolean)
-  } catch (err) { console.error('getAdminEmails error:', err) }
-  return [FALLBACK_ADMIN_EMAIL]
-}
-
 Deno.serve(async (req: Request) => {
-  const corsHeaders = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  }
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
 
   try {
@@ -217,6 +178,7 @@ Deno.serve(async (req: Request) => {
       JSON.stringify({
         ok: true,
         client: results[0].status,
+        client_sent: results[0].status === 'fulfilled' && results[0].value,
         admin: results.slice(1).map((r, i) => ({ email: adminEmails[i], status: r.status })),
       }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } },

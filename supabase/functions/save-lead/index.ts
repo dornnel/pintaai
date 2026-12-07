@@ -1,6 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { calculatePaintingBudget, buildBudgetInput } from '../_shared/budgetEngine.ts'
 import { findNearbyPainters } from '../_shared/geo.ts'
+import { corsHeaders } from '../_shared/cors.ts'
 
 const supabase = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -45,11 +46,6 @@ function generateProtocol(): string {
 }
 
 Deno.serve(async (req: Request) => {
-  const corsHeaders = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  }
-
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
 
   try {

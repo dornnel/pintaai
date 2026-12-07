@@ -1,12 +1,9 @@
 import OpenAI from 'npm:openai@4'
+import { corsHeaders } from '../_shared/cors.ts'
 
 const openai = new OpenAI({ apiKey: Deno.env.get('OPENAI_API_KEY')! })
 
 Deno.serve(async (req: Request) => {
-  const corsHeaders = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  }
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
 
   try {
@@ -42,7 +39,7 @@ Deno.serve(async (req: Request) => {
       n: 1,
     })
 
-    const imageUrl = imageResp.data[0]?.url || null
+    const imageUrl = imageResp.data?.[0]?.url || null
 
     return new Response(
       JSON.stringify({ imageUrl }),

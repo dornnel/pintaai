@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { corsHeaders as cors } from '../_shared/cors.ts'
 
 const sb = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -12,11 +13,6 @@ const ASAAS_BASE = Deno.env.get('ASAAS_ENV') === 'production'
   : 'https://sandbox.asaas.com/api/v3'
 const ASAAS_KEY = Deno.env.get('ASAAS_API_KEY')!
 const PRO_PRICE = 97.00
-
-const cors = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-}
 
 interface SubscriptionRequest {
   billing_type: 'PIX' | 'BOLETO' | 'CREDIT_CARD'

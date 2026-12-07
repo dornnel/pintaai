@@ -7,10 +7,6 @@ const CONSENT_KEY = 'pintae_cookie_consent'
 
 export type CookieConsent = 'all' | 'essential' | null
 
-export function getCookieConsent(): CookieConsent {
-  return (localStorage.getItem(CONSENT_KEY) as CookieConsent) || null
-}
-
 export function CookieBanner() {
   const [visible, setVisible] = useState(false)
 

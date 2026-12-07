@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { corsHeaders as cors } from '../_shared/cors.ts'
 
 const supabase = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -12,11 +13,6 @@ const ASAAS_BASE = Deno.env.get('ASAAS_ENV') === 'production'
 
 const ASAAS_KEY = Deno.env.get('ASAAS_API_KEY')!
 const PLATFORM_FEE_RATE = 0.08 // 8%
-
-const cors = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-}
 
 interface PaymentRequest {
   service_request_id: string

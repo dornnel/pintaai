@@ -1,10 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import {
+  buildBudgetInput,
   calculatePaintingBudget,
-  calculateDivergence,
   type BudgetPricingRule,
   type BudgetComplexityRule,
-} from './budgetEngine'
+} from '../../supabase/functions/_shared/budgetEngine'
+import { calculateDivergence } from './budgetEngine'
 
 // ─── Mock data ────────────────────────────────────────────────────────────────
 
@@ -165,5 +166,22 @@ describe('calculateDivergence', () => {
   it('arredonda para inteiro', () => {
     const result = calculateDivergence(1000, 1300, 1200)
     expect(Number.isInteger(result)).toBe(true)
+  })
+})
+
+describe('buildBudgetInput with the answers the live chat offers', () => {
+  it('prices a facade as external work', () => {
+    const input = buildBudgetInput({ service_type: 'Fachada / Externa' })
+    expect(input.service_type).toBe('external')
+    expect(input.conditions).toContain('external_area')
+  })
+
+  it('applies urgency to the urgent deadline chip', () => {
+    expect(buildBudgetInput({ deadline: '🔴 Urgente – o quanto antes' }).conditions).toContain('urgency')
+    expect(buildBudgetInput({ deadline: '⏳ Sem pressa' }).conditions).not.toContain('urgency')
+  })
+
+  it('prices texture work with the putty rate', () => {
+    expect(buildBudgetInput({ service_type: 'Textura / Grafiato' }).service_type).toBe('residential_massa')
   })
 })
