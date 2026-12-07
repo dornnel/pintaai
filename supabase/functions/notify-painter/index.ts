@@ -2,7 +2,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2'
 import { corsHeaders } from '../_shared/cors.ts'
 import { identifyCaller, isAdmin, supabaseSources } from '../_shared/caller.ts'
 import { withoutMarkup } from '../_shared/untrusted.ts'
-import { sendEmail } from '../_shared/email.ts'
+import { APP_URL, sendEmail } from '../_shared/email.ts'
 
 const supabase = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -10,7 +10,6 @@ const supabase = createClient(
   { db: { schema: 'pintae' } },
 )
 
-const APP_URL = 'https://pintai.agenscia.com'
 
 function buildPainterEmail(params: {
   painterName: string
@@ -81,7 +80,7 @@ function buildPainterEmail(params: {
 
     <hr style="border:none;border-top:1px solid #eee;margin:20px 0">
     <p style="color:#bbb;font-size:11px;text-align:center;margin:0">
-      Pinte Rápido Floripa · pintai.agenscia.com · Florianópolis, SC<br>
+      Pinte Rápido Floripa · pinterapido.com.br · Florianópolis, SC<br>
       Para gerenciar notificações, acesse seu perfil no portal do pintor.
     </p>
   </div>

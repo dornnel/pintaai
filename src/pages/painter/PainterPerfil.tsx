@@ -5,6 +5,7 @@ import {
   ShieldCheck, ShieldAlert, ShieldX, Clock, AlertCircle, Trash2,
 } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
+import { signedKycUrl, uploadPrivateDocument } from '../../lib/kyc'
 import { usePainterContext } from './PainterLayout'
 import { useAuth } from '../../lib/auth'
 import { cn, formatDate } from '../../lib/utils'
@@ -31,13 +32,16 @@ function formatTs(iso?: string | null) {
   return new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
-async function uploadKycFile(file: File, painterId: string, type: string): Promise<string | null> {
-  const ext = file.name.split('.').pop()
-  const path = `kyc/${painterId}/${type}.${ext}`
-  const { error } = await supabase.storage.from('pintae-media').upload(path, file, { upsert: true })
-  if (error) { console.error('KYC upload error:', error); return null }
+async function uploadKycFile(file: File, painterId: string, type: string): Promise<{ stored: string; shown: string } | null> {
+  if (type !== 'profile_photo') {
+    const path = await uploadPrivateDocument(file, painterId, type)
+    return path ? { stored: path, shown: await signedKycUrl(path) } : null
+  }
+  const path = `kyc/${painterId}/${type}-${Date.now()}.${file.name.split('.').pop()}`
+  const { error } = await supabase.storage.from('pintae-media').upload(path, file)
+  if (error) { console.error('Photo upload error:', error); return null }
   const { data } = supabase.storage.from('pintae-media').getPublicUrl(path)
-  return data.publicUrl
+  return { stored: data.publicUrl, shown: data.publicUrl }
 }
 
 const KYC_STATUS_CONFIG: Record<string, { label: string; icon: typeof ShieldCheck; color: string }> = {
@@ -175,12 +179,12 @@ export function PainterPerfil() {
   async function handleKycUpload(file: File, type: 'profile_photo' | 'document_photo' | 'selfie_with_doc') {
     if (!painter) return
     setKycUploading(prev => ({ ...prev, [type]: true }))
-    const url = await uploadKycFile(file, painter.id, type)
-    if (url) {
+    const uploaded = await uploadKycFile(file, painter.id, type)
+    if (uploaded) {
       const field = `${type}_url` as keyof typeof kycUrls
-      setKycUrls(prev => ({ ...prev, [field]: url }))
+      setKycUrls(prev => ({ ...prev, [field]: uploaded.shown }))
       await supabase.from('painters').update({
-        [`${type}_url`]: url,
+        [`${type}_url`]: uploaded.stored,
         kyc_status: painter.kyc_status === 'not_started' ? 'pending' : painter.kyc_status,
       }).eq('id', painter.id)
       reload()

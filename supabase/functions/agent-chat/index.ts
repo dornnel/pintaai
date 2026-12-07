@@ -1,6 +1,7 @@
 import OpenAI from 'npm:openai@4'
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { corsHeaders } from '../_shared/cors.ts'
+import { identifyCaller, isAdmin, supabaseSources } from '../_shared/caller.ts'
 import {
   type FlowStepRow, buildChecklist, missingRequired, inferPropertyScope, isFilled, matchesOption,
   canonicalizeEnumValue, findStepForField, interpolateQuestion, isSelectAllPhrase,
@@ -194,6 +195,14 @@ Deno.serve(async (req: Request) => {
     const body = (await req.json()) as RequestBody
     const { session_id, message, history, media_urls, metadata, action, collected, previous_field, previous_value, next_question, collected_data, user_name, channel } = body
 
+    const caller = await identifyCaller(req.headers.get('Authorization'), supabaseSources(supabase, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!))
+    // WhatsApp session ids are phone numbers, so only the platform may open them
+    if (String(session_id ?? '').startsWith('whatsapp_') && caller.kind !== 'service') {
+      return new Response(JSON.stringify({ error: 'Forbidden' }), {
+        status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
     // Garante que a linha da sessão existe — conversation_sessions.user_identifier
     // é NOT NULL sem default. Não inclui collected_data aqui: upsert só toca as
     // colunas passadas, então não há risco de sobrescrever dados já salvos.
@@ -213,31 +222,20 @@ Deno.serve(async (req: Request) => {
       }
       const { data: existing } = await supabase
         .from('users')
-        .select('id, name, auth_user_id')
+        .select('id, auth_user_id')
         .eq('email', emailAddr)
         .maybeSingle()
       return new Response(
-        JSON.stringify({ exists: !!existing, name: existing?.name ?? null, has_account: !!existing?.auth_user_id }),
+        JSON.stringify({ exists: !!existing, has_account: !!existing?.auth_user_id }),
         { headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
       )
     }
 
     // Generic AI assistant mode — painter/admin context-aware chat (requires auth)
     if (action === 'assistant' || (body as unknown as Record<string, unknown>).adminMode === true) {
-      const authHeader = req.headers.get('Authorization')
-      if (!authHeader) {
-        return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-          status: 401,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        })
-      }
-      const { data: { user }, error: authError } = await supabase.auth.getUser(
-        authHeader.replace('Bearer ', '')
-      )
-      if (authError || !user) {
-        return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-          status: 401,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      if (!isAdmin(caller) && !(caller.kind === 'user' && caller.roles.includes('painter'))) {
+        return new Response(JSON.stringify({ error: 'Forbidden' }), {
+          status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         })
       }
       const customMessages = (body as unknown as Record<string, unknown>).messages as { role: string; content: string }[] | undefined

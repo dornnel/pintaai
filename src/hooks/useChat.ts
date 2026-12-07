@@ -541,7 +541,7 @@ export function useChat() {
           body: { session_id: sessionId.current, message: '', history: [], action: 'check_email', email: fieldValue },
         })
         if (userCheck?.exists) {
-          const firstName = ((userCheck.name as string) || newData.name || '').split(' ')[0]
+          const firstName = (newData.name || '').split(' ')[0]
           agentMessage(
             userCheck.has_account
               ? `Reconheci seu e-mail${firstName ? `, ${firstName}` : ''}! 😊 Você já tem uma conta na Pinte Rápido — ao final, é só fazer login para acompanhar as propostas diretamente.`

@@ -1,4 +1,5 @@
 export const FROM_NAME = 'Pinte Rápido Floripa'
+export const APP_URL = 'https://pinterapido.com.br'
 const FROM_EMAIL = 'noreply@agenscia.com'
 const FALLBACK_ADMIN_EMAIL = 'andre@agenscia.com'
 

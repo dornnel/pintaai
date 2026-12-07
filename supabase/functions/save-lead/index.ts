@@ -52,13 +52,24 @@ Deno.serve(async (req: Request) => {
     const body = (await req.json()) as RequestBody
     const { partial, role, data, step } = body
     let { custom_fields } = body
-    const protocol = body.protocol || generateProtocol()
+    let protocol = body.protocol || generateProtocol()
 
     if (role === 'painter') {
       // Cadastro de pintor pelo chat não grava em `leads` — sem alteração aqui.
       return new Response(JSON.stringify({ protocol }), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       })
+    }
+
+    if (body.protocol) {
+      const { data: saved } = await supabase.from('leads').select('is_partial, email').eq('protocol', body.protocol).maybeSingle()
+      if (saved && !saved.is_partial) {
+        const sameRequester = !!data.email && saved.email?.toLowerCase() === data.email.toLowerCase()
+        if (sameRequester || partial) {
+          return new Response(JSON.stringify({ protocol }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+        }
+        protocol = generateProtocol()
+      }
     }
 
     if (partial) {

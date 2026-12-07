@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'motion/react'
 import { Link } from 'react-router-dom'
 import { Star, Plus, CheckCircle, XCircle, Loader2, Edit3, X, Trash2 } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
+import { PAINTER_COLUMNS } from '../../lib/painterColumns'
 import { cn } from '../../lib/utils'
 
 interface Painter {
@@ -247,7 +248,7 @@ export function PaintersPage() {
 
   async function load() {
     const { data } = await supabase.from('painters')
-      .select('*, user:users!painters_user_id_fkey(id,name,phone,email,status,auth_user_id), score:painter_scores(*)')
+      .select(`${PAINTER_COLUMNS}, user:users!painters_user_id_fkey(id,name,phone,email,status,auth_user_id), score:painter_scores(*)`)
       .order('created_at', { ascending: false })
     setPainters((data as unknown as Painter[]) || [])
     setLoading(false)

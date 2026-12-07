@@ -1,6 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { corsHeaders } from '../_shared/cors.ts'
-import { signupRole } from '../_shared/untrusted.ts'
+import { signupRole, withoutMarkup } from '../_shared/untrusted.ts'
+import { APP_URL, sendEmail } from '../_shared/email.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || ''
 const SUPABASE_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || ''
@@ -65,12 +66,12 @@ Deno.serve(async (req: Request) => {
       })
     }
 
-    // Create auth user with auto-confirm (bypasses SMTP)
-    const { data: authData, error: authErr } = await sb.auth.admin.createUser({
-      email: email.toLowerCase().trim(),
+    const address = email.toLowerCase().trim()
+    const { data: authData, error: authErr } = await sb.auth.admin.generateLink({
+      type: 'signup',
+      email: address,
       password,
-      email_confirm: true,
-      user_metadata: { name: name || '', role: signupRole(role) },
+      options: { data: { name: name || '', role: signupRole(role) } },
     })
 
     if (authErr) {
@@ -84,6 +85,16 @@ Deno.serve(async (req: Request) => {
 
     if (!authData.user) {
       return new Response(JSON.stringify({ error: 'Erro ao criar usuário' }), {
+        status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
+    const link = `${APP_URL}/confirmar?token=${encodeURIComponent(authData.properties.hashed_token)}`
+    const sent = await sendEmail(address, withoutMarkup(String(name || '')), 'Confirme seu e-mail | Pinte Rápido Floripa',
+      `<p>Para ativar sua conta na Pinte Rápido, confirme seu e-mail:</p><p><a href="${link}">Confirmar e-mail</a></p><p>Se não foi você, ignore esta mensagem.</p>`)
+    if (!sent) {
+      await sb.auth.admin.deleteUser(authData.user.id)
+      return new Response(JSON.stringify({ error: 'Não conseguimos enviar o e-mail de confirmação. Tente novamente ou entre com o Google.' }), {
         status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       })
     }

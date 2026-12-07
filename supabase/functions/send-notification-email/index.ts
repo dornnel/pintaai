@@ -2,11 +2,10 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { corsHeaders } from '../_shared/cors.ts'
 import { identifyCaller, isAdmin, supabaseSources } from '../_shared/caller.ts'
 import { withoutMarkup } from '../_shared/untrusted.ts'
-import { sendEmail, getAdminEmails } from '../_shared/email.ts'
+import { APP_URL, sendEmail, getAdminEmails } from '../_shared/email.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || ''
 const SUPABASE_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || ''
-const APP_URL = 'https://pintai.agenscia.com'
 
 interface EmailPayload {
   to: string
@@ -110,7 +109,7 @@ Deno.serve(async (req: Request) => {
   </div>
 
   <div style="background:#fafafa;padding:16px 32px;text-align:center;border-top:1px solid #eee">
-    <p style="color:#bbb;font-size:11px;margin:0">Pintai Floripa · pintai.agenscia.com · Florianópolis, SC</p>
+    <p style="color:#bbb;font-size:11px;margin:0">Pintai Floripa · pinterapido.com.br · Florianópolis, SC</p>
   </div>
 </div>
 </body>

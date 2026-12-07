@@ -7,6 +7,7 @@ import {
   Users, Loader2, AlertCircle, Package, ThumbsUp, ThumbsDown, Crown,
 } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
+import { PAINTER_COLUMNS } from '../../lib/painterColumns'
 import { useAuth } from '../../lib/auth'
 import { cn, formatRelativeTime, formatDate } from '../../lib/utils'
 
@@ -123,7 +124,7 @@ export function PainterDetailPage() {
     setLoading(true)
     const [painterRes, interactionsRes, reviewsRes] = await Promise.all([
       supabase.from('painters')
-        .select('*, user:users!painters_user_id_fkey(id,name,email,phone,status), score:painter_scores(*)')
+        .select(`${PAINTER_COLUMNS}, user:users!painters_user_id_fkey(id,name,email,phone,status), score:painter_scores(*)`)
         .eq('id', id)
         .single(),
       supabase.from('lead_painter_interactions')

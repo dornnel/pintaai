@@ -24,7 +24,7 @@ const supabase = createClient(
 
 const GATEWAY = (Deno.env.get('WHATSAPP_GATEWAY') || 'zapi').toLowerCase()
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!
-const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!
+const SUPABASE_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
 
 // Z-API config
 const ZAPI_INSTANCE_ID = Deno.env.get('ZAPI_INSTANCE_ID') || ''
@@ -105,7 +105,7 @@ async function callChatTurn(sessionId: string, userMessage: string): Promise<Cha
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
+      'Authorization': `Bearer ${SUPABASE_SERVICE_KEY}`,
     },
     body: JSON.stringify({ session_id: sessionId, message: userMessage, action: 'chat_turn', channel: 'whatsapp' }),
   })
@@ -122,7 +122,7 @@ async function callChatTurn(sessionId: string, userMessage: string): Promise<Cha
 async function extractName(sessionId: string, text: string): Promise<string | null> {
   const res = await fetch(`${SUPABASE_URL}/functions/v1/agent-chat`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${SUPABASE_ANON_KEY}` },
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${SUPABASE_SERVICE_KEY}` },
     body: JSON.stringify({ session_id: sessionId, message: '', history: [], action: 'extract_field', collected: { field: 'name', text } }),
   })
   if (!res.ok) return null
@@ -133,7 +133,7 @@ async function extractName(sessionId: string, text: string): Promise<string | nu
 async function finalizeLead(sessionId: string, phone: string, data: Record<string, unknown>): Promise<{ protocol?: string }> {
   const res = await fetch(`${SUPABASE_URL}/functions/v1/save-lead`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${SUPABASE_ANON_KEY}` },
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${SUPABASE_SERVICE_KEY}` },
     body: JSON.stringify({ partial: false, role: 'client', data: { ...data, whatsapp: phone } }),
   })
   if (!res.ok) return {}
@@ -199,6 +199,13 @@ Deno.serve(async (req: Request) => {
     const challenge = url.searchParams.get('hub.challenge')
     if (challenge) return new Response(challenge, { status: 200 })
     return new Response('WhatsApp Webhook OK', { status: 200 })
+  }
+
+  const secret = Deno.env.get('WHATSAPP_WEBHOOK_TOKEN')
+  if (!secret || new URL(req.url).searchParams.get('token') !== secret) {
+    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+      status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    })
   }
 
   try {

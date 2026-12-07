@@ -47,6 +47,17 @@ BEGIN
     RAISE EXCEPTION 'club membership and credits are granted by the platform' USING ERRCODE = '42501';
   END IF;
 
+  -- leads and history are shown to whoever holds the matching e-mail, so it must be the verified one
+  IF NOT pintae.is_admin() AND NEW.email IS NOT NULL
+     AND (TG_OP = 'INSERT' OR NEW.email IS DISTINCT FROM OLD.email)
+     AND lower(NEW.email) <> lower(COALESCE(auth.jwt() ->> 'email', '')) THEN
+    RAISE EXCEPTION 'the e-mail must be the signed-in one' USING ERRCODE = '42501';
+  END IF;
+
+  IF TG_OP = 'UPDATE' AND OLD.status::text = 'banned' AND NEW.status::text IS DISTINCT FROM 'banned' AND NOT pintae.is_admin() THEN
+    RAISE EXCEPTION 'a banned account cannot restore itself' USING ERRCODE = '42501';
+  END IF;
+
   RETURN NEW;
 END
 $$;

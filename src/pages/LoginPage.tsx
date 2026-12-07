@@ -105,6 +105,7 @@ export function LoginPage() {
     }
     if (loginErr) {
       const msg = loginErr.includes('Invalid') ? 'Senha incorreta. Tente novamente.'
+        : loginErr.includes('not confirmed') ? 'Confirme seu e-mail pelo link que enviamos antes de entrar.'
         : (loginErr.includes('Load failed') || loginErr.includes('fetch'))
         ? 'Erro de conexão. Abra no navegador (Safari/Chrome) ou tente com Google.'
         : loginErr
@@ -140,18 +141,8 @@ export function LoginPage() {
         return
       }
 
-      // Auto-login with the created credentials
-      const { error: loginErr } = await supabase.auth.signInWithPassword({
-        email: trimmedEmail,
-        password,
-      })
-
-      if (loginErr) {
-        setSuccessMsg('Conta criada! Faça login para continuar.')
-        setStep('success')
-      } else {
-        navigate('/onboarding', { replace: true })
-      }
+      setSuccessMsg(`Enviamos um link de confirmação para ${trimmedEmail}. Abra o e-mail para ativar sua conta.`)
+      setStep('success')
     } catch (err) {
       console.error('[Register] error:', err)
       setError('Erro ao criar conta. Tente novamente.')
