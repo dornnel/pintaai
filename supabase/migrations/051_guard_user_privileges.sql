@@ -17,6 +17,8 @@ AS $$
 DECLARE
   was_admin boolean := false;
   was_super boolean := false;
+  was_member boolean := false;
+  had_credits int := 0;
   wants_admin boolean;
 BEGIN
   IF current_user NOT IN ('anon', 'authenticated') THEN
@@ -26,6 +28,8 @@ BEGIN
   IF TG_OP = 'UPDATE' THEN
     was_admin := COALESCE(OLD.role::text = 'admin', false) OR COALESCE('admin' = ANY(OLD.roles::text[]), false);
     was_super := COALESCE(OLD.is_super_admin, false);
+    was_member := COALESCE(OLD.is_club_member, false);
+    had_credits := COALESCE(OLD.club_credits, 0);
   END IF;
   wants_admin := COALESCE(NEW.role::text = 'admin', false) OR COALESCE('admin' = ANY(NEW.roles::text[]), false);
 
@@ -35,6 +39,12 @@ BEGIN
 
   IF COALESCE(NEW.is_super_admin, false) AND NOT was_super AND NOT pintae.is_super_admin() THEN
     RAISE EXCEPTION 'only a super admin can grant super admin' USING ERRCODE = '42501';
+  END IF;
+
+  IF NOT pintae.is_admin() AND (
+    (COALESCE(NEW.is_club_member, false) AND NOT was_member) OR COALESCE(NEW.club_credits, 0) > had_credits
+  ) THEN
+    RAISE EXCEPTION 'club membership and credits are granted by the platform' USING ERRCODE = '42501';
   END IF;
 
   RETURN NEW;

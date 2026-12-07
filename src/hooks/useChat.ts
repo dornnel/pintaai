@@ -202,17 +202,21 @@ export function useChat() {
     }
   }
 
+  async function upsertSession(state: string, identifier: string | undefined, collected: object, role?: 'client' | 'painter') {
+    const { error } = await supabase.rpc('save_chat_session', {
+      p_session_id: sessionId.current,
+      p_user_identifier: identifier || sessionId.current,
+      p_state: state,
+      p_data: { ...collected, _metadata: metadataRef.current },
+      p_role: role ?? null,
+    })
+    if (error) console.error('Session save error:', error)
+  }
+
   // Save session to DB (called early, updated as flow progresses)
   async function saveSessionState(state: string, collected: CollectedData) {
     try {
-      await supabase.from('conversation_sessions').upsert({
-        session_id: sessionId.current,
-        user_identifier: collected.whatsapp || collected.email || collected.name || sessionId.current,
-        channel: 'web',
-        current_state: state,
-        collected_data: { ...collected, _metadata: metadataRef.current },
-        updated_at: new Date().toISOString(),
-      }, { onConflict: 'session_id' })
+      await upsertSession(state, collected.whatsapp || collected.email || collected.name, collected)
     } catch (err) {
       console.error('Session save error:', err)
     }
@@ -660,15 +664,7 @@ export function useChat() {
 
   async function logSubmission(data: ReturnType<typeof toLeadPayload>['data'], protocol: string) {
     try {
-      await supabase.from('conversation_sessions').upsert({
-        session_id: sessionId.current,
-        user_identifier: data.whatsapp || data.email || sessionId.current,
-        channel: 'web',
-        role_detected: 'client',
-        current_state: 'briefing_ready',
-        collected_data: { ...data, _metadata: metadataRef.current, protocol },
-        updated_at: new Date().toISOString(),
-      }, { onConflict: 'session_id' })
+      await upsertSession('briefing_ready', data.whatsapp || data.email, { ...data, protocol }, 'client')
       await supabase.from('messages').insert({
         session_id: sessionId.current,
         channel: 'web',
@@ -684,15 +680,7 @@ export function useChat() {
 
   async function savePainterSession(data: CollectedData) {
     try {
-      await supabase.from('conversation_sessions').upsert({
-        session_id: sessionId.current,
-        user_identifier: data.whatsapp || data.email || sessionId.current,
-        channel: 'web',
-        role_detected: 'painter',
-        current_state: 'painter_registered',
-        collected_data: { ...data, _metadata: metadataRef.current },
-        updated_at: new Date().toISOString(),
-      }, { onConflict: 'session_id' })
+      await upsertSession('painter_registered', data.whatsapp || data.email, data, 'painter')
     } catch (err) {
       console.error('Painter session save error:', err)
     }
