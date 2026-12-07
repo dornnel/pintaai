@@ -19,7 +19,7 @@ Deno.serve(async (req: Request) => {
 
   // Validate webhook token
   const token = req.headers.get('asaas-access-token')
-  if (WEBHOOK_TOKEN && token !== WEBHOOK_TOKEN) {
+  if (!WEBHOOK_TOKEN || token !== WEBHOOK_TOKEN) {
     return new Response('Unauthorized', { status: 401 })
   }
 

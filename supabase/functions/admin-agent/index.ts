@@ -1,7 +1,7 @@
 import Anthropic from 'npm:@anthropic-ai/sdk@0.27.3'
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { corsHeaders } from '../_shared/cors.ts'
-import { superAdminGate } from '../_shared/superAdminGate.ts'
+import { identifyCaller, isSuperAdmin, supabaseSources } from '../_shared/caller.ts'
 
 const anthropic = new Anthropic({ apiKey: Deno.env.get('ANTHROPIC_API_KEY')! })
 const supabase = createClient(
@@ -209,18 +209,10 @@ Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
 
   try {
-    const gate = await superAdminGate(
-      req.headers.get('Authorization'),
-      async (token) => (await supabase.auth.getUser(token)).data.user?.id ?? null,
-      async (authUserId) => {
-        const { data } = await supabase.from('users').select('is_super_admin').eq('auth_user_id', authUserId).maybeSingle()
-        return data?.is_super_admin === true
-      },
-    )
-    if (gate !== 200) {
-      return new Response(JSON.stringify({ error: gate === 401 ? 'Unauthorized' : 'Forbidden' }), {
-        status: gate,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    const caller = await identifyCaller(req.headers.get('Authorization'), supabaseSources(supabase, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!))
+    if (!isSuperAdmin(caller)) {
+      return new Response(JSON.stringify({ error: 'Forbidden' }), {
+        status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       })
     }
 

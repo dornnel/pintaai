@@ -1,5 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { corsHeaders } from '../_shared/cors.ts'
+import { identifyCaller, isAdmin, supabaseSources } from '../_shared/caller.ts'
+import { withoutMarkup } from '../_shared/untrusted.ts'
 import { sendEmail, getAdminEmails } from '../_shared/email.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || ''
@@ -31,8 +33,23 @@ Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
 
   try {
-    const p = await req.json() as Payload
+    const p = withoutMarkup(await req.json() as Payload)
     const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { db: { schema: 'pintae' } })
+
+    const caller = await identifyCaller(req.headers.get('Authorization'), supabaseSources(sb, SUPABASE_SERVICE_KEY))
+    if (!isAdmin(caller)) {
+      const { data: interaction } = caller.kind === 'user' && caller.userId
+        ? await sb.from('lead_painter_interactions').select('id, painters!inner(user_id)')
+          .eq('lead_id', p.lead_id).eq('painters.user_id', caller.userId).limit(1).maybeSingle()
+        : { data: null }
+      if (!interaction) {
+        return new Response(JSON.stringify({ error: 'Forbidden' }), {
+          status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        })
+      }
+    }
+    const { data: lead } = await sb.from('leads').select('email').eq('id', p.lead_id).maybeSingle()
+    const clientEmail = (lead as { email?: string } | null)?.email
 
     const isUpdate = !!p.is_update
     const clientTitle = isUpdate ? 'Proposta atualizada! 🔄' : 'Você recebeu uma proposta! 🎉'
@@ -146,7 +163,7 @@ Deno.serve(async (req: Request) => {
     }
 
     // ── Create notification for client ──
-    const { data: clientUser } = await sb.from('users').select('id').eq('email', p.client_email).maybeSingle()
+    const { data: clientUser } = await sb.from('users').select('id').eq('email', clientEmail ?? '').maybeSingle()
     if (clientUser) {
       await sb.from('notifications').insert({
         user_id: clientUser.id,
@@ -170,7 +187,7 @@ Deno.serve(async (req: Request) => {
 
     const adminEmails = await getAdminEmails(sb)
     const results = await Promise.allSettled([
-      sendEmail(p.client_email, p.client_name, clientSubject, clientHtml),
+      clientEmail ? sendEmail(clientEmail, p.client_name, clientSubject, clientHtml) : Promise.resolve(false),
       ...adminEmails.map(addr => sendEmail(addr, 'Admin Pinte Rápido', adminSubject, adminHtml)),
     ])
 

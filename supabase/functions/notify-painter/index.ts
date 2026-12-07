@@ -1,5 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { corsHeaders } from '../_shared/cors.ts'
+import { identifyCaller, isAdmin, supabaseSources } from '../_shared/caller.ts'
+import { withoutMarkup } from '../_shared/untrusted.ts'
 import { sendEmail } from '../_shared/email.ts'
 
 const supabase = createClient(
@@ -92,6 +94,13 @@ Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
 
   try {
+    const caller = await identifyCaller(req.headers.get('Authorization'), supabaseSources(supabase, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!))
+    if (caller.kind !== 'service' && !isAdmin(caller)) {
+      return new Response(JSON.stringify({ error: 'Forbidden' }), {
+        status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
     const { painter_id, lead_id } = await req.json() as { painter_id: string; lead_id: string }
 
     if (!painter_id || !lead_id) {
@@ -146,7 +155,7 @@ Deno.serve(async (req: Request) => {
       })
     }
 
-    const l = lead as Record<string, unknown>
+    const l = withoutMarkup(lead as Record<string, unknown>)
     const priceMin = (l.calc_price_min as number) ?? (l.ai_price_min as number) ?? 0
     const priceMax = (l.calc_price_max as number) ?? (l.ai_price_max as number) ?? 0
     const priceEstimate = priceMin > 0
@@ -176,7 +185,7 @@ Deno.serve(async (req: Request) => {
     const sent = await sendEmail(painterEmail, painterName, subject, html)
 
     return new Response(
-      JSON.stringify({ ok: sent, email: painterEmail }),
+      JSON.stringify({ ok: sent }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
     )
   } catch (err) {

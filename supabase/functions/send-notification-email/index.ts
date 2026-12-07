@@ -1,5 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { corsHeaders } from '../_shared/cors.ts'
+import { identifyCaller, isAdmin, supabaseSources } from '../_shared/caller.ts'
+import { withoutMarkup } from '../_shared/untrusted.ts'
 import { sendEmail, getAdminEmails } from '../_shared/email.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || ''
@@ -27,7 +29,18 @@ Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
 
   try {
-    const payload = await req.json() as EmailPayload
+    const payload = withoutMarkup(await req.json() as EmailPayload)
+    const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { db: { schema: 'pintae' } })
+    const caller = await identifyCaller(req.headers.get('Authorization'), supabaseSources(sb, SUPABASE_SERVICE_KEY))
+    if (caller.kind !== 'service' && !isAdmin(caller)) {
+      const { data: lead } = await sb.from('leads').select('email').eq('protocol', payload.protocol).maybeSingle()
+      if (!lead?.email || lead.email.toLowerCase() !== String(payload.to).toLowerCase()) {
+        return new Response(JSON.stringify({ error: 'Forbidden' }), {
+          status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        })
+      }
+    }
+
     const { to, name, protocol, neighborhood, service_type, summary, calc_price_min, calc_price_max, area_m2, num_rooms } = payload
 
     const summaryHtml = summary
@@ -131,7 +144,7 @@ Deno.serve(async (req: Request) => {
 </body>
 </html>`
 
-    const adminEmails = await getAdminEmails(createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { db: { schema: 'pintae' } }))
+    const adminEmails = await getAdminEmails(sb)
     const adminSubject = `⚙️ [ADMIN] Nova solicitação ${protocol} — ${name} · ${service_type}`
 
     const results = await Promise.allSettled([

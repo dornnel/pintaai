@@ -1,5 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { corsHeaders } from '../_shared/cors.ts'
+import { signupRole } from '../_shared/untrusted.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || ''
 const SUPABASE_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || ''
@@ -56,12 +57,21 @@ Deno.serve(async (req: Request) => {
       })
     }
 
+    const { data: claimed } = await createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { db: { schema: 'pintae' } })
+      .from('users').select('role, roles, is_super_admin').eq('email', email.toLowerCase().trim())
+    // sign-up does not prove ownership of the address, so it must not take over a privileged profile
+    if (claimed?.some((u) => u.is_super_admin || u.role === 'admin' || u.roles?.includes('admin'))) {
+      return new Response(JSON.stringify({ error: 'Este email já tem conta. Entre com o Google.' }), {
+        status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
     // Create auth user with auto-confirm (bypasses SMTP)
     const { data: authData, error: authErr } = await sb.auth.admin.createUser({
       email: email.toLowerCase().trim(),
       password,
       email_confirm: true,
-      user_metadata: { name: name || '', role: role || 'customer' },
+      user_metadata: { name: name || '', role: signupRole(role) },
     })
 
     if (authErr) {
@@ -96,8 +106,8 @@ Deno.serve(async (req: Request) => {
     } else {
       await sbPintae.from('users').insert({
         auth_user_id: authData.user.id,
-        role: role || 'customer',
-        roles: [role || 'customer'],
+        role: signupRole(role),
+        roles: [signupRole(role)],
         name: name || '',
         email: trimmedEmail,
         phone: `auto_${authData.user.id.slice(0, 8)}`,

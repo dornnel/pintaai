@@ -16,7 +16,7 @@ const cors = {
 }
 
 function verifySignature(body: string, signature: string): boolean {
-  if (!CALCOM_SECRET) return true
+  if (!CALCOM_SECRET) return false
   const hmac = createHmac('sha256', CALCOM_SECRET)
   const digest = hmac.update(body).digest('hex')
   return digest === signature

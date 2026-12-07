@@ -1,6 +1,8 @@
 import OpenAI from 'npm:openai@4'
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { corsHeaders } from '../_shared/cors.ts'
+import { identifyCaller, isAdmin, supabaseSources } from '../_shared/caller.ts'
+import { withoutMarkup } from '../_shared/untrusted.ts'
 import { sendEmail, getAdminEmails } from '../_shared/email.ts'
 
 const supabase = createClient(
@@ -45,7 +47,14 @@ Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
 
   try {
-    const { event, data } = await req.json() as { event: string; data: Record<string, string> }
+    const caller = await identifyCaller(req.headers.get('Authorization'), supabaseSources(supabase, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!))
+    if (caller.kind !== 'service' && !isAdmin(caller)) {
+      return new Response(JSON.stringify({ error: 'Forbidden' }), {
+        status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
+    const { event, data } = withoutMarkup(await req.json() as { event: string; data: Record<string, string> })
 
     const template = EVENTS[event]
     if (!template) {
