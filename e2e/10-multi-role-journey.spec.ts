@@ -27,7 +27,7 @@ const LS_KEY = `sb-${PROJECT_REF}-auth-token`
 
 const USER = {
   email:    'multi.role.teste@pintaai.dev',
-  password: 'Teste@12345',
+  password: process.env.TEST_USER_PASSWORD!,
   name:     'Jorge Multi Teste',
 }
 

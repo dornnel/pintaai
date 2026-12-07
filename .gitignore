@@ -23,3 +23,8 @@ dist-ssr
 *.sln
 *.sw?
 .env
+
+# Test output (traces carry session tokens)
+playwright-report/
+test-results/
+e2e/videos/
