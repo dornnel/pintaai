@@ -11,16 +11,15 @@ import {
   resolveNext, autoAdvance, buildSummary,
   isPainterIntent, isSkipAnswer, matchQuickReply, stepReplies, findClientStep,
   findMissingServiceStep, findMissingContactStep, correctionChoices, applyCorrection, toLeadPayload,
+  unrecognizedNeighborhood, OTHER_NEIGHBORHOOD, CONFIRM_NEIGHBORHOOD,
 } from './chatFlow'
 
 const SESSION_KEY = 'pintae_session_id'
 
-function getOrCreateSessionId(): string {
-  let id = localStorage.getItem(SESSION_KEY)
-  if (!id) {
-    id = generateSessionId()
-    localStorage.setItem(SESSION_KEY, id)
-  }
+// Never reuse a stored id: the server merges what it already collected for it, while the screen starts empty.
+function startSession(): string {
+  const id = generateSessionId()
+  localStorage.setItem(SESSION_KEY, id)
   return id
 }
 
@@ -55,7 +54,8 @@ export function useChat() {
   const [currentState, setCurrentState] = useState<string>('init')
   const [collectedData, setCollectedData] = useState<CollectedData>({})
   const [busy, setBusy] = useState(false)
-  const sessionId = useRef(getOrCreateSessionId())
+  const [firstSessionId] = useState(startSession)
+  const sessionId = useRef(firstSessionId)
   const dataRef = useRef<CollectedData>({})
   const metadataRef = useRef(getBrowserMetadata())
   const prefilledFieldsRef = useRef<Set<string>>(new Set())
@@ -65,6 +65,7 @@ export function useChat() {
   const loadedStepsRef = useRef<FlowStep[]>([])
   const currentStateRef = useRef('init')
   const busyRef = useRef(false)
+  const neighborhoodRef = useRef({ asked: false, typingName: false })
   const lastDiscoveryRef = useRef<{ text: string; mediaUrls?: string[] }>({ text: '' })
 
   function goTo(state: string) {
@@ -126,20 +127,13 @@ export function useChat() {
     saveSessionState('init', {}).catch(console.error)
   }, [])
 
-  // Session isolation: when user identity changes, start a new session so data from
-  // different users never mixes in the same conversation_sessions record.
+  // Logging out or switching accounts must not leave the previous person's data on screen.
   const authUserIdRef = useRef<string | undefined>(authUser?.id)
   useEffect(() => {
     const prevId = authUserIdRef.current
     const nextId = authUser?.id
     authUserIdRef.current = nextId
-    // Identity changed (login as different user, or logout then new anonymous session)
-    if (prevId !== nextId && prevId !== undefined) {
-      const newId = generateSessionId()
-      localStorage.setItem(SESSION_KEY, newId)
-      sessionId.current = newId
-      stepsPromiseRef.current = null // force reload steps for new session
-    }
+    if (prevId !== nextId && prevId !== undefined) reset()
   }, [authUser?.id])
 
   // Gera mensagem de transição via IA: reage à resposta/valor anterior e emenda a próxima pergunta
@@ -363,7 +357,8 @@ export function useChat() {
       })
       if (error || !turn?.message) throw new Error('chat_turn failed')
 
-      const newData: CollectedData = { ...dataRef.current, ...(turn.collected_data as CollectedData) }
+      const before = dataRef.current
+      const newData: CollectedData = { ...before, ...(turn.collected_data as CollectedData) }
       dataRef.current = newData
       setCollectedData(newData)
       setLoading(false)
@@ -377,11 +372,21 @@ export function useChat() {
         return
       }
 
-      agentMessage(
-        turn.message as string,
-        (turn.quick_replies as string[] | undefined) ?? undefined,
-        turn.multi_select ? { multiSelect: true } : undefined,
-      )
+      const replies = (turn.quick_replies as string[] | undefined) ?? undefined
+      const asksNeighborhood = !!replies?.includes(OTHER_NEIGHBORHOOD)
+      const unknownName = neighborhoodRef.current.asked && asksNeighborhood
+        ? unrecognizedNeighborhood(before, newData, text)
+        : null
+      neighborhoodRef.current.asked = asksNeighborhood
+
+      if (unknownName) {
+        agentMessage(
+          `Não reconheci **${unknownName}** como bairro. É esse mesmo? Se não for, digite o nome de novo.`,
+          [`${CONFIRM_NEIGHBORHOOD}${unknownName}`, ...(replies ?? [])],
+        )
+      } else {
+        agentMessage(turn.message as string, replies, turn.multi_select ? { multiSelect: true } : undefined)
+      }
 
       if (turn.ready_for_summary) {
         await delay(700)
@@ -775,7 +780,16 @@ export function useChat() {
 
     if (state === 'ai_chat') {
       if (/^outro bairro$/i.test(text.trim())) {
+        neighborhoodRef.current.typingName = true
         agentMessage('Qual é o nome do **bairro**?')
+        return
+      }
+      const confirmed = text.startsWith(CONFIRM_NEIGHBORHOOD)
+      if (confirmed || (neighborhoodRef.current.typingName && text.trim().length > 2 && !text.includes('?'))) {
+        const neighborhood = confirmed ? text.slice(CONFIRM_NEIGHBORHOOD.length) : text.trim()
+        neighborhoodRef.current = { asked: false, typingName: false }
+        dataRef.current = { ...dataRef.current, neighborhood }
+        await runAiDiscoveryTurn(neighborhood)
         return
       }
       if (text === RETRY) {
@@ -900,13 +914,13 @@ export function useChat() {
 
   function reset() {
     if (busyRef.current) return
-    sessionId.current = generateSessionId()
-    localStorage.setItem(SESSION_KEY, sessionId.current)
+    sessionId.current = startSession()
     metadataRef.current = getBrowserMetadata()
     dataRef.current = {}
     prefilledFieldsRef.current = new Set()
     correctionModeRef.current = false
     reviewTargetRef.current = 'show_summary'
+    neighborhoodRef.current = { asked: false, typingName: false }
     setCollectedData({})
     setMessages([])
     goTo('init')
