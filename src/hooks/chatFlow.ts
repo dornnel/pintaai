@@ -373,6 +373,18 @@ export function matchQuickReply(step: FlowStep, text: string): string | null {
   return partial.length === 1 ? partial[0].raw : null
 }
 
+export const OTHER_NEIGHBORHOOD = 'Outro bairro'
+export const CONFIRM_NEIGHBORHOOD = '✅ É '
+
+export function unrecognizedNeighborhood(before: CollectedData, after: CollectedData, text: string): string | null {
+  const name = text.trim()
+  if (after.neighborhood || name.length < 3 || name.length > 40 || name.includes('?')) return null
+  const learnedSomething = Object.entries(after).some(
+    ([key, value]) => !key.startsWith('_') && JSON.stringify(value) !== JSON.stringify(before[key as keyof CollectedData]),
+  )
+  return learnedSomething ? null : name
+}
+
 export function stepReplies(step: FlowStep): string[] | undefined {
   const replies = step.quick_replies ?? []
   const canSkip = step.skippable && !step.multi_select && !replies.some(isSkipAnswer)

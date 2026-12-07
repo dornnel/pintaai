@@ -146,3 +146,70 @@ test('shows an error with retry when the assistant is unavailable', async ({ pag
   await page.getByRole('button', { name: '🔄 Tentar novamente' }).click()
   await expect(page.getByText('Resumo da sua solicitação')).toBeVisible({ timeout: 10_000 })
 })
+
+test('returning visitor starts from zero instead of inheriting the previous conversation', async ({ page }) => {
+  await mockBackend(page, [])
+  const memory = new Map<string, object>()
+  const sessions: string[] = []
+  await page.route(/functions\/v1\/agent-chat/, route => {
+    const body = route.request().method() === 'POST' ? route.request().postDataJSON() : null
+    if (body?.action !== 'chat_turn') return route.fallback()
+    sessions.push(body.session_id)
+    const collected = { ...memory.get(body.session_id), ...(body.message === 'Oi' ? {} : COLLECTED) }
+    memory.set(body.session_id, collected)
+    const ready = Object.keys(collected).length > 0
+    return route.fulfill({
+      json: { message: ready ? 'Já tenho tudo!' : 'Em qual bairro?', collected_data: collected, ready_for_summary: ready },
+      headers: { 'access-control-allow-origin': '*' },
+    })
+  })
+  await page.addInitScript(() => localStorage.setItem('pintae_cookie_consent', 'essential'))
+
+  await page.goto('/chat')
+  await page.getByRole('button', { name: '🏠 Pintura interna' }).click()
+  await expect(page.getByText('Resumo da sua solicitação')).toBeVisible({ timeout: 10_000 })
+
+  await page.reload()
+  await expect(page.getByText('Olá! Como posso te ajudar?')).toBeVisible()
+  await page.locator('textarea').fill('Oi')
+  await page.locator('textarea').press('Enter')
+  await expect(page.getByText('Em qual bairro?')).toBeVisible({ timeout: 10_000 })
+  await expect(page.getByText('Resumo da sua solicitação')).toHaveCount(0)
+  expect(new Set(sessions).size).toBe(2)
+})
+
+for (const [name, choose] of [['confirms a typed', 'confirm'], ['picks "Outro bairro" and types a', 'other']] as const) {
+  test(`visitor ${name} neighborhood the assistant does not know without getting stuck`, async ({ page }) => {
+    await mockBackend(page, [])
+    await page.route(/functions\/v1\/agent-chat/, route => {
+      const body = route.request().method() === 'POST' ? route.request().postDataJSON() : null
+      if (body?.action !== 'chat_turn') return route.fallback()
+      const known = body.collected_data.neighborhood
+      return route.fulfill({
+        json: known
+          ? { message: `Anotado: ${known}`, collected_data: body.collected_data, ready_for_summary: false }
+          : { message: 'Em qual bairro?', quick_replies: ['Campeche', 'Outro bairro'], collected_data: body.collected_data, ready_for_summary: false },
+        headers: { 'access-control-allow-origin': '*' },
+      })
+    })
+    await page.addInitScript(() => localStorage.setItem('pintae_cookie_consent', 'essential'))
+    const type = async (value: string) => {
+      await page.locator('textarea').fill(value)
+      await page.locator('textarea').press('Enter')
+    }
+
+    await page.goto('/chat')
+    await expect(page.getByText('Olá! Como posso te ajudar?')).toBeVisible()
+    await type('Oi')
+    await expect(page.getByText('Em qual bairro?')).toBeVisible({ timeout: 10_000 })
+    if (choose === 'other') {
+      await page.getByRole('button', { name: 'Outro bairro', exact: true }).click()
+      await expect(page.getByText('Qual é o nome do')).toBeVisible()
+      await type('Costa de Dentro')
+    } else {
+      await type('Costa de Dentro')
+      await page.getByRole('button', { name: '✅ É Costa de Dentro' }).click()
+    }
+    await expect(page.getByText('Anotado: Costa de Dentro')).toBeVisible({ timeout: 10_000 })
+  })
+}
