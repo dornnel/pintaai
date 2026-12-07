@@ -1,0 +1,47 @@
+-- RLS cannot restrict columns, and users may insert/update their own row, so privilege fields need a trigger.
+
+CREATE OR REPLACE FUNCTION pintae.is_super_admin()
+RETURNS boolean
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = pintae, public
+AS $$
+  SELECT EXISTS (SELECT 1 FROM pintae.users WHERE auth_user_id = auth.uid() AND is_super_admin)
+$$;
+
+CREATE OR REPLACE FUNCTION pintae.guard_user_privileges()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pintae, public
+AS $$
+DECLARE
+  was_admin boolean := false;
+  was_super boolean := false;
+  wants_admin boolean;
+BEGIN
+  IF current_user NOT IN ('anon', 'authenticated') THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'UPDATE' THEN
+    was_admin := COALESCE(OLD.role::text = 'admin', false) OR COALESCE('admin' = ANY(OLD.roles::text[]), false);
+    was_super := COALESCE(OLD.is_super_admin, false);
+  END IF;
+  wants_admin := COALESCE(NEW.role::text = 'admin', false) OR COALESCE('admin' = ANY(NEW.roles::text[]), false);
+
+  IF wants_admin AND NOT was_admin AND NOT pintae.is_admin() THEN
+    RAISE EXCEPTION 'only an admin can grant the admin role' USING ERRCODE = '42501';
+  END IF;
+
+  IF COALESCE(NEW.is_super_admin, false) AND NOT was_super AND NOT pintae.is_super_admin() THEN
+    RAISE EXCEPTION 'only a super admin can grant super admin' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END
+$$;
+
+DROP TRIGGER IF EXISTS guard_user_privileges ON pintae.users;
+CREATE TRIGGER guard_user_privileges
+  BEFORE INSERT OR UPDATE ON pintae.users
+  FOR EACH ROW EXECUTE FUNCTION pintae.guard_user_privileges();
