@@ -42,3 +42,9 @@ GRANT EXECUTE ON FUNCTION pintae.save_chat_session(text, text, text, jsonb, text
 DROP POLICY IF EXISTS "sessions_anon_all" ON pintae.conversation_sessions;
 DROP POLICY IF EXISTS "sessions_admin" ON pintae.conversation_sessions;
 CREATE POLICY "sessions_admin" ON pintae.conversation_sessions FOR ALL USING (pintae.is_admin());
+
+-- Only Edge Functions use these helpers; without this they are callable with the public key.
+REVOKE EXECUTE ON FUNCTION pintae.increment_painter_lead_count(uuid, timestamptz) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION pintae.merge_session_collected_data(text, jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION pintae.increment_painter_lead_count(uuid, timestamptz) TO service_role;
+GRANT EXECUTE ON FUNCTION pintae.merge_session_collected_data(text, jsonb) TO service_role;
