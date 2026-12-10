@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   renderTemplate, inferPropertyScope, autoAdvance,
   correctionChoices, findClientStep, findMissingContactStep, findMissingServiceStep,
-  isPainterIntent, matchQuickReply, toLeadPayload, applyCorrection, unrecognizedNeighborhood,
+  isPainterIntent, matchQuickReply, toLeadPayload, applyCorrection, unrecognizedNeighborhood, isRestartRequest, RESTART,
   type FlowStep, type CollectedData,
 } from './chatFlow'
 
@@ -100,6 +100,14 @@ describe('autoAdvance', () => {
     const resolved = autoAdvance(flow, 'q_property', { property_type: '' }, new Set())
     expect(resolved?.step_key).toBe('q_property')
   })
+})
+
+describe('isRestartRequest', () => {
+  it.each(['reiniciar', 'reinicar', 'Reiniciar!', 'recomeçar', 'começar de novo', 'quero começar do zero', 'novo orçamento', RESTART])(
+    'restarts on "%s"', text => expect(isRestartRequest(text)).toBe(true))
+
+  it.each(['oi', 'Rio Tavares', 'quero reiniciar a pintura da casa', 'é um imóvel novo', 'sim'])(
+    'keeps the conversation on "%s"', text => expect(isRestartRequest(text)).toBe(false))
 })
 
 describe('unrecognizedNeighborhood', () => {

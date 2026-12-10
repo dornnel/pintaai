@@ -358,6 +358,13 @@ export function matchQuickReply(step: FlowStep, text: string): string | null {
   return partial.length === 1 ? partial[0].raw : null
 }
 
+export const RESTART = '🔄 Começar de novo'
+
+export function isRestartRequest(text: string): boolean {
+  const plain = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim()
+  return /^(quero |pode |vamos )?(rein[a-z]*c[a-z]*|recomec[a-z]*|reset|resetar|zerar|comecar (de novo|do zero)|nov[oa] (pedido|orcamento|solicitacao|conversa))( por favor)?$/.test(plain)
+}
+
 export const OTHER_NEIGHBORHOOD = 'Outro bairro'
 export const CONFIRM_NEIGHBORHOOD = '✅ É '
 

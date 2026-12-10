@@ -213,3 +213,29 @@ for (const [name, choose] of [['confirms a typed', 'confirm'], ['picks "Outro ba
     await expect(page.getByText('Anotado: Costa de Dentro')).toBeVisible({ timeout: 10_000 })
   })
 }
+
+for (const how of ['types "reinicar"', 'taps the restart button', 'comes back after a long break'] as const) {
+  test(`visitor who ${how} gets a new conversation instead of the old summary`, async ({ page }) => {
+    await page.clock.install()
+    await mockBackend(page, [])
+    await page.addInitScript(() => localStorage.setItem('pintae_cookie_consent', 'essential'))
+    const type = async (value: string) => {
+      await page.locator('textarea').fill(value)
+      await page.locator('textarea').press('Enter')
+    }
+
+    await page.goto('/chat')
+    await page.getByRole('button', { name: '🏠 Pintura interna' }).click()
+    await expect(page.getByText('Resumo da sua solicitação')).toBeVisible({ timeout: 10_000 })
+
+    if (how === 'types "reinicar"') await type('reinicar')
+    else if (how === 'taps the restart button') await page.getByRole('button', { name: '🔄 Começar de novo' }).click()
+    else {
+      await page.clock.fastForward('31:00')
+      await type('Oi')
+    }
+
+    await expect(page.getByText('Olá! Como posso te ajudar?')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByText('Resumo da sua solicitação')).toHaveCount(0)
+  })
+}
