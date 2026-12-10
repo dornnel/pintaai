@@ -1,5 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import { createHmac } from 'node:crypto'
+import { corsHeaders } from '../_shared/cors.ts'
 
 const supabase = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -10,12 +11,12 @@ const supabase = createClient(
 const CALCOM_SECRET = Deno.env.get('CALCOM_WEBHOOK_SECRET') || ''
 
 const cors = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-cal-signature-256',
+  ...corsHeaders,
+  'Access-Control-Allow-Headers': `${corsHeaders['Access-Control-Allow-Headers']}, x-cal-signature-256`,
 }
 
 function verifySignature(body: string, signature: string): boolean {
-  if (!CALCOM_SECRET) return true
+  if (!CALCOM_SECRET) return false
   const hmac = createHmac('sha256', CALCOM_SECRET)
   const digest = hmac.update(body).digest('hex')
   return digest === signature

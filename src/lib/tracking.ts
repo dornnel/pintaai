@@ -70,13 +70,3 @@ export async function captureTracking(): Promise<TrackingData> {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(base))
   return base
 }
-
-export function getStoredTracking(): TrackingData | null {
-  const stored = localStorage.getItem(STORAGE_KEY)
-  if (!stored) return null
-  try { return JSON.parse(stored) } catch { return null }
-}
-
-export function clearTracking() {
-  localStorage.removeItem(STORAGE_KEY)
-}

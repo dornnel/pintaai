@@ -1,6 +1,5 @@
 // Motor de Inteligência de Orçamento de Pintura — Pinte Rápido
-// Cópia das funções puras de src/lib/budgetEngine.ts para uso em edge functions (Deno).
-// Mantenha as duas versões em sincronia ao alterar a lógica de cálculo.
+// Gera estimativa INTERNA para admins e pintores. Nunca expor preço ao cliente.
 
 export interface BudgetPricingRule {
   id: string
@@ -148,6 +147,8 @@ export function calculatePaintingBudget(
 export const SERVICE_TYPE_MAP: Record<string, string> = {
   'Pintura interna': 'residential_simple',
   'Fachada externa': 'external',
+  'Fachada / Externa': 'external',
+  'Textura / Grafiato': 'residential_massa',
   'Pós-obra': 'residential_massa',
   'Textura / massa corrida': 'residential_massa',
   'Impermeabilização': 'external',
@@ -176,9 +177,9 @@ interface ChatCollectedData {
 export function buildBudgetInput(data: ChatCollectedData): BudgetInput {
   const conditions: string[] = []
   if (data.wall_condition && WALL_CONDITION_MAP[data.wall_condition]) conditions.push(WALL_CONDITION_MAP[data.wall_condition])
-  if (data.deadline === 'O mais rápido possível') conditions.push('urgency')
+  if (/urgente|mais rápido/i.test(data.deadline ?? '')) conditions.push('urgency')
   if (data.current_color && /preto|grafite|azul marinho|vinho|chumbo/i.test(data.current_color)) conditions.push('dark_color')
-  if (data.service_type === 'Fachada externa' || data.service_type === 'Impermeabilização') conditions.push('external_area')
+  if (SERVICE_TYPE_MAP[data.service_type || ''] === 'external') conditions.push('external_area')
 
   return {
     service_type: SERVICE_TYPE_MAP[data.service_type || ''] || 'residential_simple',

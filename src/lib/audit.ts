@@ -48,12 +48,3 @@ export async function logAudit(entry: AuditEntry): Promise<void> {
     console.warn('Audit log failed:', err)
   }
 }
-
-// Notificar admin via edge function
-export async function notifyAdmin(event: string, data: Record<string, string>): Promise<void> {
-  try {
-    await supabase.functions.invoke('send-admin-notification', { body: { event, data } })
-  } catch (err) {
-    console.warn('Admin notification failed:', err)
-  }
-}

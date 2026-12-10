@@ -1,4 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { corsHeaders as cors } from '../_shared/cors.ts'
+import { identifyCaller, supabaseSources } from '../_shared/caller.ts'
 
 const supabase = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -13,11 +15,6 @@ const ASAAS_BASE = Deno.env.get('ASAAS_ENV') === 'production'
 const ASAAS_KEY = Deno.env.get('ASAAS_API_KEY')!
 const PLATFORM_FEE_RATE = 0.08 // 8%
 
-const cors = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-}
-
 interface PaymentRequest {
   service_request_id: string
   quote_id: string
@@ -31,6 +28,13 @@ Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: cors })
 
   try {
+    const caller = await identifyCaller(req.headers.get('Authorization'), supabaseSources(supabase, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!))
+    if (caller.kind !== 'user') {
+      return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+        status: 401, headers: { ...cors, 'Content-Type': 'application/json' },
+      })
+    }
+
     const body = await req.json() as PaymentRequest
     const { service_request_id, quote_id, customer_name, customer_email, customer_cpf_cnpj, payment_method } = body
 

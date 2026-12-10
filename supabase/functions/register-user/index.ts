@@ -1,13 +1,12 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { corsHeaders } from '../_shared/cors.ts'
+import { signupRole, withoutMarkup } from '../_shared/untrusted.ts'
+import { APP_URL, sendEmail } from '../_shared/email.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || ''
 const SUPABASE_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || ''
 
 Deno.serve(async (req: Request) => {
-  const corsHeaders = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  }
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
 
   try {
@@ -26,7 +25,7 @@ Deno.serve(async (req: Request) => {
     if (checkOnly) {
       const sbPintae = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { db: { schema: 'pintae' } })
       const { data: userData } = await sbPintae.from('users')
-        .select('id, name, auth_user_id')
+        .select('id, auth_user_id')
         .eq('email', email.toLowerCase().trim())
         .maybeSingle()
 
@@ -46,7 +45,6 @@ Deno.serve(async (req: Request) => {
 
       return new Response(JSON.stringify({
         exists: true,
-        name: userData.name,
         providers,
         hasPasswordLogin: providers.includes('email'),
         hasGoogleLogin: providers.includes('google'),
@@ -59,12 +57,21 @@ Deno.serve(async (req: Request) => {
       })
     }
 
-    // Create auth user with auto-confirm (bypasses SMTP)
-    const { data: authData, error: authErr } = await sb.auth.admin.createUser({
-      email: email.toLowerCase().trim(),
+    const { data: claimed } = await createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { db: { schema: 'pintae' } })
+      .from('users').select('role, roles, is_super_admin').eq('email', email.toLowerCase().trim())
+    // sign-up does not prove ownership of the address, so it must not take over a privileged profile
+    if (claimed?.some((u) => u.is_super_admin || u.role === 'admin' || u.roles?.includes('admin'))) {
+      return new Response(JSON.stringify({ error: 'Este email já tem conta. Entre com o Google.' }), {
+        status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
+    const address = email.toLowerCase().trim()
+    const { data: authData, error: authErr } = await sb.auth.admin.generateLink({
+      type: 'signup',
+      email: address,
       password,
-      email_confirm: true,
-      user_metadata: { name: name || '', role: role || 'customer' },
+      options: { data: { name: name || '', role: signupRole(role) } },
     })
 
     if (authErr) {
@@ -78,6 +85,16 @@ Deno.serve(async (req: Request) => {
 
     if (!authData.user) {
       return new Response(JSON.stringify({ error: 'Erro ao criar usuário' }), {
+        status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
+    const link = `${APP_URL}/confirmar?token=${encodeURIComponent(authData.properties.hashed_token)}`
+    const sent = await sendEmail(address, withoutMarkup(String(name || '')), 'Confirme seu e-mail | Pinte Rápido Floripa',
+      `<p>Para ativar sua conta na Pinte Rápido, confirme seu e-mail:</p><p><a href="${link}">Confirmar e-mail</a></p><p>Se não foi você, ignore esta mensagem.</p>`)
+    if (!sent) {
+      await sb.auth.admin.deleteUser(authData.user.id)
+      return new Response(JSON.stringify({ error: 'Não conseguimos enviar o e-mail de confirmação. Tente novamente ou entre com o Google.' }), {
         status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       })
     }
@@ -99,8 +116,8 @@ Deno.serve(async (req: Request) => {
     } else {
       await sbPintae.from('users').insert({
         auth_user_id: authData.user.id,
-        role: role || 'customer',
-        roles: [role || 'customer'],
+        role: signupRole(role),
+        roles: [signupRole(role)],
         name: name || '',
         email: trimmedEmail,
         phone: `auto_${authData.user.id.slice(0, 8)}`,

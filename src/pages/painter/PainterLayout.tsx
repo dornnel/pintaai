@@ -8,6 +8,8 @@ import {
 import { cn } from '../../lib/utils'
 import { useAuth } from '../../lib/auth'
 import { supabase } from '../../lib/supabase'
+import { PAINTER_COLUMNS } from '../../lib/painterColumns'
+import { loadOwnPrivateFields } from '../../lib/kyc'
 import { RoleSwitcher } from '../../components/RoleSwitcher'
 import { logAudit } from '../../lib/audit'
 import type { Painter, PainterScore, Review } from '../../lib/types'
@@ -103,7 +105,7 @@ export function PainterLayout() {
     if (!user) return
     try {
       const { data: painterData, error: painterErr } = await supabase
-        .from('painters').select('*, user:users!painters_user_id_fkey(name,phone)').eq('user_id', user.id).maybeSingle()
+        .from('painters').select(`${PAINTER_COLUMNS}, user:users!painters_user_id_fkey(name,phone)`).eq('user_id', user.id).maybeSingle()
 
       if (painterErr) {
         console.error('[PainterLayout] painter query error:', painterErr)
@@ -127,7 +129,7 @@ export function PainterLayout() {
         supabase.from('reviews').select('*').eq('provider_id', painterId).eq('provider_type', 'painter').order('created_at', { ascending: false }),
       ])
 
-      setPainter(painterData)
+      setPainter({ ...(painterData as unknown as Painter), ...(await loadOwnPrivateFields()) })
       setLeadInteractions((intRes.data as LeadInteraction[]) || [])
       setScore(scoreRes.data as PainterScore | null)
       setReviews((revRes.data as Review[]) || [])

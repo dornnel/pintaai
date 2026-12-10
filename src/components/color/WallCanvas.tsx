@@ -484,6 +484,8 @@ export const WallCanvas = forwardRef<WallCanvasRef, Props>(
       const c = canvasRef.current; if (!c) return
       setEnhancing(true); setEnhanceError(null)
       try {
+        const { data: { session } } = await supabase.auth.getSession()
+        if (!session) throw new Error('Entre na sua conta para gerar a imagem com IA.')
         const b64 = c.toDataURL('image/jpeg', 0.8).split(',')[1]
         const { data, error } = await supabase.functions.invoke('enhance-with-ai', { body: { imageBase64: b64 } })
         if (error) throw new Error(error.message || 'Erro na função Edge')

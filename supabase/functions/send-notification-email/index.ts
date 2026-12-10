@@ -1,37 +1,11 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { corsHeaders } from '../_shared/cors.ts'
+import { identifyCaller, isAdmin, supabaseSources } from '../_shared/caller.ts'
+import { withoutMarkup } from '../_shared/untrusted.ts'
+import { APP_URL, sendEmail, getAdminEmails } from '../_shared/email.ts'
 
-const BREVO_API_KEY = Deno.env.get('BREVO_API_KEY') || ''
-const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY') || ''
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') || ''
 const SUPABASE_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || ''
-const FALLBACK_ADMIN_EMAIL = 'andre@agenscia.com'
-const FROM_NAME = 'Pinte Rápido Floripa'
-const FROM_EMAIL = 'noreply@agenscia.com'
-const APP_URL = 'https://pintai.agenscia.com'
-
-async function getAdminEmails(): Promise<string[]> {
-  try {
-    if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) return [FALLBACK_ADMIN_EMAIL]
-    const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { db: { schema: 'pintae' } })
-
-    // 1. Check platform_settings for configured list
-    const { data: setting } = await sb.from('platform_settings').select('value').eq('key', 'admin_notification_emails').maybeSingle()
-    if (setting?.value) {
-      const raw = typeof setting.value === 'string' ? setting.value.replace(/^"|"$/g, '') : String(setting.value)
-      const emails = raw.split(',').map((e: string) => e.trim()).filter((e: string) => e.includes('@'))
-      if (emails.length > 0) return emails
-    }
-
-    // 2. Fallback: all users with role='admin'
-    const { data: admins } = await sb.from('users').select('email').eq('role', 'admin')
-    if (admins && admins.length > 0) {
-      return admins.map((a: { email: string }) => a.email).filter(Boolean)
-    }
-  } catch (err) {
-    console.error('getAdminEmails error:', err)
-  }
-  return [FALLBACK_ADMIN_EMAIL]
-}
 
 interface EmailPayload {
   to: string
@@ -50,64 +24,22 @@ function formatBRL(value: number): string {
   return value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 })
 }
 
-async function sendEmail(to: string, toName: string, subject: string, html: string): Promise<boolean> {
-  // Try Brevo first
-  if (BREVO_API_KEY) {
-    try {
-      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
-        method: 'POST',
-        headers: {
-          'api-key': BREVO_API_KEY,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          sender: { name: FROM_NAME, email: FROM_EMAIL },
-          to: [{ email: to, name: toName }],
-          subject,
-          htmlContent: html,
-        }),
-      })
-      if (res.ok) return true
-      const err = await res.text()
-      console.error('Brevo error:', err)
-    } catch (err) {
-      console.error('Brevo send failed:', err)
-    }
-  }
-
-  // Fallback to Resend
-  if (RESEND_API_KEY) {
-    try {
-      const res = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${RESEND_API_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ from: `${FROM_NAME} <${FROM_EMAIL}>`, to, subject, html }),
-      })
-      if (res.ok) return true
-      const err = await res.text()
-      console.error('Resend error:', err)
-    } catch (err) {
-      console.error('Resend send failed:', err)
-    }
-  }
-
-  console.warn('No email provider configured (BREVO_API_KEY or RESEND_API_KEY required)')
-  return false
-}
-
 Deno.serve(async (req: Request) => {
-  const corsHeaders = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  }
-
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
 
   try {
-    const payload = await req.json() as EmailPayload
+    const payload = withoutMarkup(await req.json() as EmailPayload)
+    const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, { db: { schema: 'pintae' } })
+    const caller = await identifyCaller(req.headers.get('Authorization'), supabaseSources(sb, SUPABASE_SERVICE_KEY))
+    if (caller.kind !== 'service' && !isAdmin(caller)) {
+      const { data: lead } = await sb.from('leads').select('email').eq('protocol', payload.protocol).maybeSingle()
+      if (!lead?.email || lead.email.toLowerCase() !== String(payload.to).toLowerCase()) {
+        return new Response(JSON.stringify({ error: 'Forbidden' }), {
+          status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        })
+      }
+    }
+
     const { to, name, protocol, neighborhood, service_type, summary, calc_price_min, calc_price_max, area_m2, num_rooms } = payload
 
     const summaryHtml = summary
@@ -177,7 +109,7 @@ Deno.serve(async (req: Request) => {
   </div>
 
   <div style="background:#fafafa;padding:16px 32px;text-align:center;border-top:1px solid #eee">
-    <p style="color:#bbb;font-size:11px;margin:0">Pintai Floripa · pintai.agenscia.com · Florianópolis, SC</p>
+    <p style="color:#bbb;font-size:11px;margin:0">Pintai Floripa · pinterapido.com.br · Florianópolis, SC</p>
   </div>
 </div>
 </body>
@@ -211,7 +143,7 @@ Deno.serve(async (req: Request) => {
 </body>
 </html>`
 
-    const adminEmails = await getAdminEmails()
+    const adminEmails = await getAdminEmails(sb)
     const adminSubject = `⚙️ [ADMIN] Nova solicitação ${protocol} — ${name} · ${service_type}`
 
     const results = await Promise.allSettled([

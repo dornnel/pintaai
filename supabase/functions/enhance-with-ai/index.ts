@@ -1,15 +1,23 @@
 import OpenAI from 'npm:openai@4'
+import { corsHeaders } from '../_shared/cors.ts'
+import { createClient } from 'npm:@supabase/supabase-js@2'
+import { identifyCaller, supabaseSources } from '../_shared/caller.ts'
 
 const openai = new OpenAI({ apiKey: Deno.env.get('OPENAI_API_KEY')! })
 
 Deno.serve(async (req: Request) => {
-  const corsHeaders = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  }
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
 
   try {
+    const service = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+    const authClient = createClient(Deno.env.get('SUPABASE_URL')!, service, { db: { schema: 'pintae' } })
+    const caller = await identifyCaller(req.headers.get('Authorization'), supabaseSources(authClient, service))
+    if (caller.kind === 'anonymous') {
+      return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+        status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
     const { imageBase64 } = await req.json()
 
     // 1. GPT-4o vision: descrever a cena e cores aplicadas
@@ -42,7 +50,7 @@ Deno.serve(async (req: Request) => {
       n: 1,
     })
 
-    const imageUrl = imageResp.data[0]?.url || null
+    const imageUrl = imageResp.data?.[0]?.url || null
 
     return new Response(
       JSON.stringify({ imageUrl }),

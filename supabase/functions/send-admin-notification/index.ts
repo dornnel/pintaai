@@ -1,5 +1,9 @@
 import OpenAI from 'npm:openai@4'
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { corsHeaders } from '../_shared/cors.ts'
+import { identifyCaller, isAdmin, supabaseSources } from '../_shared/caller.ts'
+import { withoutMarkup } from '../_shared/untrusted.ts'
+import { sendEmail, getAdminEmails } from '../_shared/email.ts'
 
 const supabase = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -7,47 +11,6 @@ const supabase = createClient(
   { db: { schema: 'pintae' } },
 )
 
-const BREVO_API_KEY = Deno.env.get('BREVO_API_KEY') || ''
-const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY') || ''
-const FROM_NAME = 'Pinte Rápido Floripa'
-const FROM_EMAIL = 'noreply@agenscia.com'
-
-async function getAdminEmail(): Promise<string> {
-  const { data } = await supabase
-    .from('platform_settings')
-    .select('value')
-    .eq('key', 'admin_email')
-    .single()
-  return data?.value?.replace(/"/g, '') || 'andre@agenscia.com'
-}
-
-async function sendEmail(to: string, subject: string, html: string) {
-  if (BREVO_API_KEY) {
-    try {
-      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
-        method: 'POST',
-        headers: { 'api-key': BREVO_API_KEY, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sender: { name: FROM_NAME, email: FROM_EMAIL },
-          to: [{ email: to }],
-          subject,
-          htmlContent: html,
-        }),
-      })
-      if (res.ok) return
-      console.error('Brevo error:', await res.text())
-    } catch (e) { console.error('Brevo failed:', e) }
-  }
-  if (RESEND_API_KEY) {
-    await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: `${FROM_NAME} <${FROM_EMAIL}>`, to, subject, html }),
-    })
-    return
-  }
-  console.warn('No email provider configured (set BREVO_API_KEY or RESEND_API_KEY)')
-}
 
 const EVENTS: Record<string, { subject: (d: Record<string, string>) => string; html: (d: Record<string, string>) => string }> = {
   new_lead: {
@@ -81,24 +44,31 @@ const EVENTS: Record<string, { subject: (d: Record<string, string>) => string; h
 }
 
 Deno.serve(async (req: Request) => {
-  const corsHeaders = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  }
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
 
   try {
-    const { event, data } = await req.json() as { event: string; data: Record<string, string> }
+    const caller = await identifyCaller(req.headers.get('Authorization'), supabaseSources(supabase, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!))
+    if (caller.kind !== 'service' && !isAdmin(caller)) {
+      return new Response(JSON.stringify({ error: 'Forbidden' }), {
+        status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
+
+    const { event, data } = withoutMarkup(await req.json() as { event: string; data: Record<string, string> })
 
     const template = EVENTS[event]
     if (!template) {
       return new Response(JSON.stringify({ error: `Unknown event: ${event}` }), { status: 400, headers: corsHeaders })
     }
 
-    const adminEmail = await getAdminEmail()
-    await sendEmail(adminEmail, template.subject(data), template.html(data))
+    const adminEmails = await getAdminEmails(supabase)
+    const subject = template.subject(data)
+    const html = template.html(data)
+    const sent = await Promise.all(adminEmails.map((to) => sendEmail(to, 'Admin Pinte Rápido', subject, html)))
+    const ok = sent.some(Boolean)
 
-    return new Response(JSON.stringify({ ok: true, event, sent_to: adminEmail }), {
+    return new Response(JSON.stringify({ ok, event, sent_to: adminEmails }), {
+      status: ok ? 200 : 502,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     })
   } catch (err) {

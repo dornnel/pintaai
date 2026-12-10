@@ -37,6 +37,7 @@ import { PermissionsPage } from './pages/admin/PermissionsPage'
 import { CMSPage } from './pages/admin/CMSPage'
 import { LeadsPage } from './pages/admin/LeadsPage'
 import { AdminAgentChat } from './pages/admin/AdminAgentChat'
+import { ConfirmEmailPage } from './pages/ConfirmEmailPage'
 import { ColorVisualizerPage } from './pages/ColorVisualizerPage'
 import { CRMBoard } from './pages/crm/CRMBoard'
 import { AppShell } from './components/AppShell'
@@ -138,6 +139,7 @@ function AppRoutes() {
       <Route path="/" element={<LandingPage />} />
       <Route path="/chat" element={<ChatPage />} />
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/confirmar" element={<ConfirmEmailPage />} />
       <Route path="/marketplace" element={<MarketplacePage />} />
       <Route path="/visualizar-cor" element={<ColorVisualizerPage />} />
       <Route path="/auth/callback" element={<AuthCallback />} />

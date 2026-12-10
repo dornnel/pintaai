@@ -327,23 +327,6 @@ export interface Partner {
   created_at: string
 }
 
-export interface ProductCombo {
-  id: string
-  partner_id?: string
-  name: string
-  description?: string
-  image_url?: string
-  original_price: number
-  combo_price: number
-  discount_pct?: number
-  active: boolean
-  featured: boolean
-  valid_from: string
-  valid_until?: string
-  created_at: string
-  items?: ProductComboItem[]
-}
-
 export interface ProductComboItem {
   id: string
   combo_id: string
@@ -404,27 +387,4 @@ export interface BudgetComplexityRule {
   multiplier: number
   active: boolean
   sort_order: number
-}
-
-export interface BudgetAiAdjustment {
-  id: string
-  lead_id: string
-  field_adjusted: string
-  ai_value?: string
-  painter_value?: string
-  difference_percent?: number
-  error_category?: string
-  reason?: string
-  created_by: string
-  created_at: string
-}
-
-export interface AgentKnowledgeEntry {
-  id: string
-  title: string
-  content: string
-  source_type: string
-  related_lead_id?: string
-  active: boolean
-  created_at: string
 }

@@ -1,5 +1,7 @@
 import OpenAI from 'npm:openai@4'
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { corsHeaders } from '../_shared/cors.ts'
+import { identifyCaller, isAdmin, supabaseSources } from '../_shared/caller.ts'
 import {
   type FlowStepRow, buildChecklist, missingRequired, inferPropertyScope, isFilled, matchesOption,
   canonicalizeEnumValue, findStepForField, interpolateQuestion, isSelectAllPhrase,
@@ -124,7 +126,7 @@ const DEFAULT_DISCOVERY_PROMPT = `Você é o Koke, assistente da Pinte Rápido F
 Tom: prático, simpático, local e objetivo. Frases curtas. Nunca pareça um formulário.
 Nunca prometa preço final ou faixa de preço — apenas um pintor avalia isso depois.`
 
-async function loadActiveAgentConfig(sb: ReturnType<typeof createClient>) {
+async function loadActiveAgentConfig(sb: typeof supabase) {
   const { data } = await sb.from('agent_configs').select('*').eq('active', true).limit(1).maybeSingle()
   const config = data as { system_prompt?: string; model?: string; max_tokens?: number; temperature?: number } | null
   // O campo model é editável no admin e pode conter um valor obsoleto/inválido
@@ -134,7 +136,7 @@ async function loadActiveAgentConfig(sb: ReturnType<typeof createClient>) {
   return config
 }
 
-async function loadFlowSteps(sb: ReturnType<typeof createClient>): Promise<FlowStepRow[]> {
+async function loadFlowSteps(sb: typeof supabase): Promise<FlowStepRow[]> {
   const { data } = await sb.from('agent_flow_steps').select('*').eq('active', true).eq('enabled', true).order('order_index')
   return (data || []) as FlowStepRow[]
 }
@@ -187,16 +189,19 @@ Não reescreva, resuma, parafraseie nem substitua esse texto por outra pergunta 
 }
 
 Deno.serve(async (req: Request) => {
-  const corsHeaders = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  }
-
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders })
 
   try {
     const body = (await req.json()) as RequestBody
     const { session_id, message, history, media_urls, metadata, action, collected, previous_field, previous_value, next_question, collected_data, user_name, channel } = body
+
+    const caller = await identifyCaller(req.headers.get('Authorization'), supabaseSources(supabase, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!))
+    // WhatsApp session ids are phone numbers, so only the platform may open them
+    if (String(session_id ?? '').startsWith('whatsapp_') && caller.kind !== 'service') {
+      return new Response(JSON.stringify({ error: 'Forbidden' }), {
+        status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      })
+    }
 
     // Garante que a linha da sessão existe — conversation_sessions.user_identifier
     // é NOT NULL sem default. Não inclui collected_data aqui: upsert só toca as
@@ -207,44 +212,33 @@ Deno.serve(async (req: Request) => {
       channel: channel || 'web',
       current_state: 'active',
       updated_at: new Date().toISOString(),
-    }, { onConflict: 'session_id', ignoreDuplicates: false }).then(() => {}).catch(console.error)
+    }, { onConflict: 'session_id', ignoreDuplicates: false }).then(({ error }) => { if (error) console.error(error) })
 
     // Verifica se o email já está cadastrado na plataforma
     if (action === 'check_email') {
-      const emailAddr = (body as Record<string, string>).email
+      const emailAddr = (body as unknown as Record<string, string>).email
       if (!emailAddr) {
         return new Response(JSON.stringify({ exists: false }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
       }
       const { data: existing } = await supabase
         .from('users')
-        .select('id, name, auth_user_id')
+        .select('id, auth_user_id')
         .eq('email', emailAddr)
         .maybeSingle()
       return new Response(
-        JSON.stringify({ exists: !!existing, name: existing?.name ?? null, has_account: !!existing?.auth_user_id }),
+        JSON.stringify({ exists: !!existing, has_account: !!existing?.auth_user_id }),
         { headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
       )
     }
 
     // Generic AI assistant mode — painter/admin context-aware chat (requires auth)
-    if (action === 'assistant' || (body as Record<string, unknown>).adminMode === true) {
-      const authHeader = req.headers.get('Authorization')
-      if (!authHeader) {
-        return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-          status: 401,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    if (action === 'assistant' || (body as unknown as Record<string, unknown>).adminMode === true) {
+      if (!isAdmin(caller) && !(caller.kind === 'user' && caller.roles.includes('painter'))) {
+        return new Response(JSON.stringify({ error: 'Forbidden' }), {
+          status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         })
       }
-      const { data: { user }, error: authError } = await supabase.auth.getUser(
-        authHeader.replace('Bearer ', '')
-      )
-      if (authError || !user) {
-        return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-          status: 401,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        })
-      }
-      const customMessages = (body as Record<string, unknown>).messages as { role: string; content: string }[] | undefined
+      const customMessages = (body as unknown as Record<string, unknown>).messages as { role: string; content: string }[] | undefined
       if (customMessages && customMessages.length > 0) {
         const resp = await openai.chat.completions.create({
           model: 'gpt-4o',
@@ -716,7 +710,7 @@ A pessoa acabou de pedir algo que não é pintura de imóvel (ex.: veículo, mó
       supabase.from('messages').insert({
         session_id, channel: channel || 'web', direction: 'inbound', body: userText || '[init]',
         ai_intent: outOfScope ? 'out_of_scope' : 'chat_turn', metadata: { reply: replyText },
-      }).then(() => {}).catch(console.error)
+      }).then(({ error }) => { if (error) console.error(error) })
       if (userText) moderateMessage(session_id, userText).catch(console.error)
 
       return new Response(
@@ -827,7 +821,7 @@ A pessoa acabou de pedir algo que não é pintura de imóvel (ex.: veículo, mó
       body: textContent,
       ai_intent: parsed.action || 'chat',
       metadata: { parsed_response: parsed.message, browser: metadata || {} },
-    }).then(() => {}).catch(console.error)
+    }).then(({ error }) => { if (error) console.error(error) })
 
     // Moderation (async, non-blocking)
     moderateMessage(session_id, textContent).catch(console.error)

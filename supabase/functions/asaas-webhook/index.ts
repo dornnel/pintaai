@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { corsHeaders } from '../_shared/cors.ts'
 
 const supabase = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -9,8 +10,8 @@ const supabase = createClient(
 const WEBHOOK_TOKEN = Deno.env.get('ASAAS_WEBHOOK_TOKEN')
 
 const cors = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, asaas-access-token',
+  ...corsHeaders,
+  'Access-Control-Allow-Headers': `${corsHeaders['Access-Control-Allow-Headers']}, asaas-access-token`,
 }
 
 Deno.serve(async (req: Request) => {
@@ -18,7 +19,7 @@ Deno.serve(async (req: Request) => {
 
   // Validate webhook token
   const token = req.headers.get('asaas-access-token')
-  if (WEBHOOK_TOKEN && token !== WEBHOOK_TOKEN) {
+  if (!WEBHOOK_TOKEN || token !== WEBHOOK_TOKEN) {
     return new Response('Unauthorized', { status: 401 })
   }
 
