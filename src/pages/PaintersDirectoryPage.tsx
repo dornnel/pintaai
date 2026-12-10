@@ -143,13 +143,14 @@ export function PaintersDirectoryPage() {
       .select(`
         id, user_id, bio, years_experience, specialties, neighborhoods_ids,
         base_price_m2, availability_status, verification_status, portfolio_url,
-        user:users!painters_user_id_fkey(name, email),
+        user:users!painters_user_id_fkey(name),
         score:painter_scores(overall_score, quality_score, punctuality_score, completed_jobs_count, reviews_count)
       `)
       .neq('availability_status', 'paused')
       .order('created_at', { ascending: false })
 
-    let results = (data || []) as unknown as PainterListing[]
+    // Visitors cannot read the users table, so the joined user comes back null for them.
+    let results = ((data || []) as unknown as PainterListing[]).map(p => ({ ...p, user: p.user ?? { name: 'Pintor parceiro' } }))
 
     if (search) {
       const q = search.toLowerCase()

@@ -71,3 +71,13 @@ for (const [area, routes] of Object.entries({ customer: CUSTOMER, painter: PAINT
     await visitAll(page, routes)
   })
 }
+
+test('painter directory renders for a visitor who cannot read painter names', async ({ page }) => {
+  await mockBackend(page, false)
+  await page.route(/rest\/v1\/painters/, route => route.fulfill({
+    json: [{ ...PAINTER_ROW, user: null, specialties: [], score: null }],
+    headers: { 'access-control-allow-origin': '*' },
+  }))
+  await page.goto('/pintores')
+  await expect(page.getByText('Pintor parceiro').first()).toBeVisible()
+})
