@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   renderTemplate, inferPropertyScope, autoAdvance,
   correctionChoices, findClientStep, findMissingContactStep, findMissingServiceStep,
-  isPainterIntent, matchQuickReply, toLeadPayload, applyCorrection,
+  isPainterIntent, matchQuickReply, toLeadPayload, applyCorrection, unrecognizedNeighborhood,
   type FlowStep, type CollectedData,
 } from './chatFlow'
 
@@ -99,6 +99,19 @@ describe('autoAdvance', () => {
   it('does not treat an empty string as an answer', () => {
     const resolved = autoAdvance(flow, 'q_property', { property_type: '' }, new Set())
     expect(resolved?.step_key).toBe('q_property')
+  })
+})
+
+describe('unrecognizedNeighborhood', () => {
+  it('offers to confirm a place the assistant did not understand', () => {
+    expect(unrecognizedNeighborhood({}, {}, ' Costa de Dentro ')).toBe('Costa de Dentro')
+  })
+
+  it('stays quiet when the answer filled something else, or is not a name', () => {
+    expect(unrecognizedNeighborhood({}, { surfaces: 'Portas' }, 'portas')).toBeNull()
+    expect(unrecognizedNeighborhood({}, { neighborhood: 'Campeche' }, 'Campeche')).toBeNull()
+    expect(unrecognizedNeighborhood({}, {}, 'oi')).toBeNull()
+    expect(unrecognizedNeighborhood({}, {}, 'vocês atendem aqui?')).toBeNull()
   })
 })
 
