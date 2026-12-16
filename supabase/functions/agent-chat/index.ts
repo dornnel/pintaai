@@ -5,7 +5,9 @@ import { identifyCaller, isAdmin, supabaseSources } from '../_shared/caller.ts'
 import {
   type FlowStepRow, buildChecklist, missingRequired, inferPropertyScope, isFilled, matchesOption,
   canonicalizeEnumValue, findStepForField, interpolateQuestion, isSelectAllPhrase,
+  looksLikeName, cleanName, firstName, mergeContextNotes,
 } from '../_shared/flowRules.ts'
+import { VISIT_RULES_KEY, evaluateVisit, parseVisitRules } from '../_shared/visitRules.ts'
 
 const openai = new OpenAI({ apiKey: Deno.env.get('OPENAI_API_KEY')! })
 const supabase = createClient(
@@ -146,43 +148,63 @@ function enumFromQuickReplies(steps: FlowStepRow[], fieldKey: string): string[] 
   return step?.quick_replies && step.quick_replies.length > 0 ? step.quick_replies : undefined
 }
 
-// Reage brevemente ao que o usuário disse e emenda o `fixedText` (pergunta
-// determinística do próximo campo, ou a frase de fechamento) EXATAMENTE como
-// está — espelha a action generate_transition, já comprovada confiável na
-// cauda do fluxo (auth/contato). A IA nunca decide O QUE perguntar aqui, só
-// COMO introduzir — garante que o texto e os botões (que vêm separadamente
-// da mesma linha de agent_flow_steps) nunca fiquem fora de sincronia.
-async function generateReactionWrap(
-  config: { system_prompt?: string; model?: string; temperature?: number } | null,
-  userText: string,
-  fixedText: string,
-  extraHint: string | null,
-): Promise<string> {
+async function loadVisitRules(sb: typeof supabase) {
+  const { data } = await sb.from('platform_settings').select('value').eq('key', VISIT_RULES_KEY).maybeSingle()
+  return parseVisitRules(data?.value)
+}
+
+const HUMAN_STYLE = `COMO RESPONDER AGORA
+Você escreve só a PARTE INICIAL da mensagem. Logo depois dela o sistema cola a próxima pergunta, então NUNCA faça pergunta e nunca repita a pergunta da vez.
+- Responda de verdade ao que a pessoa acabou de dizer. Se ela perguntou algo (atendimento, como funciona, prazo), responda direto e com honestidade. Se comentou algo do imóvel ou da situação, mostre que entendeu e use o que ela contou.
+- Se foi só a resposta objetiva (clicou numa opção), reconheça em poucas palavras, de forma natural e diferente a cada vez. Evite repetir "Entendi" ou "Ótimo". Pode lembrar um detalhe que ela já contou antes.
+- No máximo 2 frases curtas, PT-BR, tom caloroso e simples de quem é de Florianópolis. No máximo 1 emoji. Use o primeiro nome só de vez em quando.
+- Nunca prometa preço, prazo de execução nem disponibilidade de pintor. Nunca peça WhatsApp. Nunca pergunte se a pessoa quer visita.
+- Se a mensagem fugiu do assunto, acolha em uma frase e siga em frente.
+Responda só com o texto, sem aspas e sem pergunta.`
+
+function stripQuestions(text: string): string {
+  return text
+    .replace(/^"([\s\S]*)"$/, '$1')
+    .split(/(?<=[.!?])\s+/)
+    .filter(sentence => !sentence.includes('?'))
+    .join(' ')
+    .trim()
+}
+
+// A IA escreve só a abertura humana; a pergunta da vez vem do banco e é colada por último,
+// então texto e botões nunca saem de sincronia nem a pergunta é reescrita.
+async function composeReply(opts: {
+  config: { system_prompt?: string; model?: string; temperature?: number } | null
+  history: { role: string; content: string }[]
+  data: Record<string, unknown>
+  userText: string
+  fixedText: string
+  visitHint: boolean
+}): Promise<string> {
+  const { config, history, data, userText, fixedText, visitHint } = opts
+  if (!userText) return fixedText
   try {
-    const prompt = `O usuário acabou de dizer: "${userText}"
-
-Gere UMA mensagem curta (1 frase, no máximo duas) que primeiro reaja de forma breve e natural ao que a pessoa disse, e depois emende, PALAVRA POR PALAVRA, o texto a seguir (delimitado por ---):
----
-${fixedText}
----
-${extraHint || ''}
-
-Não reescreva, resuma, parafraseie nem substitua esse texto por outra pergunta — copie-o exatamente como está, incluindo **negrito**, quebras de linha e emojis. Não envolva esse texto em aspas no resultado final. Responda só a mensagem final (reação + texto colado), texto puro, sem JSON, sem aspas ao redor de tudo.`
-
+    const known = Object.entries(data)
+      .filter(([k, v]) => !k.startsWith('_') && k !== 'role' && isFilled(v))
+      .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join('; ') : v}`).join('\n') || 'nada ainda'
+    const recent = history.slice(-8).map(h => `${h.role === 'assistant' ? 'Koke' : 'Cliente'}: ${h.content}`).join('\n')
+    const hint = visitHint
+      ? '\n- Mencione UMA vez, de forma natural, que pelo porte do serviço o pintor vai combinar com ela uma visita técnica ou videochamada para fechar o orçamento. Não pergunte nada sobre isso.'
+      : ''
     const resp = await openai.chat.completions.create({
-      model: 'gpt-4o-mini',
-      max_tokens: 220,
-      temperature: 0.6,
+      model: 'gpt-4o',
+      max_tokens: 160,
+      temperature: 0.8,
       messages: [
-        { role: 'system', content: `${config?.system_prompt || DEFAULT_DISCOVERY_PROMPT}\n\nTom: natural, simpático, PT-BR. Responda em texto puro, sem JSON.` },
-        { role: 'user', content: prompt },
+        { role: 'system', content: `${config?.system_prompt || DEFAULT_DISCOVERY_PROMPT}\n\n${HUMAN_STYLE}${hint}` },
+        {
+          role: 'user',
+          content: `Primeiro nome da pessoa: ${firstName(data) ?? 'ainda não sabemos'}\n\nO que já sabemos:\n${known}\n\nConversa recente:\n${recent || '(início)'}\n\nMensagem atual da pessoa: "${userText}"\n\nPróxima pergunta (será mostrada logo depois, não repita): "${fixedText}"`,
+        },
       ],
     })
-    const result = resp.choices[0].message.content?.trim() || fixedText
-    // Rede de segurança: se o modelo colar aspas ao redor do texto emendado
-    // mesmo com a instrução contra isso, remove — nunca confia 100% em
-    // compliance de prompt pra algo puramente cosmético.
-    return result.replace(/^"([\s\S]*)"$/, '$1').replace(/\n"([\s\S]*?)"$/, '\n$1')
+    const leadIn = stripQuestions(resp.choices[0].message.content?.trim() || '')
+    return leadIn ? `${leadIn}\n\n${fixedText}` : fixedText
   } catch {
     return fixedText
   }
@@ -453,10 +475,16 @@ Exemplos:
     // A garantia de captação total dos campos da regra de negócio NÃO depende
     // do bom senso do modelo: um checklist determinístico (buildChecklist, a
     // partir de agent_flow_steps) decide sozinho quando a etapa está completa.
+    if (action === 'evaluate_visit') {
+      const verdict = evaluateVisit(await loadVisitRules(supabase), collected_data || {})
+      return new Response(JSON.stringify(verdict), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+    }
+
     if (action === 'chat_turn') {
-      const [config, steps, sessionRow] = await Promise.all([
+      const [config, steps, visitRules, sessionRow] = await Promise.all([
         loadActiveAgentConfig(supabase),
         loadFlowSteps(supabase),
+        loadVisitRules(supabase),
         supabase.from('conversation_sessions').select('collected_data').eq('session_id', session_id).maybeSingle(),
       ])
 
@@ -499,6 +527,13 @@ Exemplos:
         data[currentField.field] = (currentField.options && !currentField.multiSelect)
           ? canonicalizeEnumValue(currentField.options, userText)
           : userText
+      }
+
+      // Pergunta da vez é o nome e a resposta parece um nome → grava direto, sem passar pelo modelo.
+      const askedName = !!lastQuestion && /\b(nome|chamar)\b/i.test(lastQuestion)
+      if (userText && !shortCircuited && currentField?.field === 'name' && askedName && looksLikeName(userText)) {
+        data.name = cleanName(userText)
+        shortCircuited = true
       }
 
       // Rede de segurança determinística: pros casos mais óbvios de fora de
@@ -548,6 +583,12 @@ Exemplos:
                   area_m2: { type: 'number' },
                   num_rooms: { type: 'string' },
                   role: { type: 'string', enum: ['painter'], description: 'Só preencha se a pessoa disser que é pintor/prestador querendo se cadastrar' },
+                  name: { type: 'string', description: 'O nome da própria pessoa, só se ela disser como se chama (ex.: "sou o Carlos", "Ana aqui"). Nunca invente.' },
+                  context_notes: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description: 'Fatos úteis para o pintor que a pessoa contou e que NÃO cabem nos outros campos: idade ou estado do imóvel, pets, crianças, moradores, altura, acesso difícil, móveis, horários, preferências. Frases de até 6 palavras, sem repetir o que já foi registrado.',
+                  },
                 },
               },
             },
@@ -603,6 +644,8 @@ Mensagem do usuário agora: "${userText}"`,
             for (const [k, v] of Object.entries(parsedArgs)) {
               if (v === null || v === undefined || v === '') continue
               if (k === 'role') { roleDetected = String(v); continue }
+              if (k === 'context_notes') { data.context_notes = mergeContextNotes(data.context_notes, v); continue }
+              if (k === 'name') { if (!isFilled(data.name) && looksLikeName(String(v))) data.name = cleanName(String(v)); continue }
               data[k] = typeof v === 'string' && ENUM_FIELDS[k] ? canonicalizeEnumValue(ENUM_FIELDS[k], v) : v
             }
           } catch { /* ignora extração malformada, segue sem novos campos */ }
@@ -656,18 +699,14 @@ A pessoa acabou de pedir algo que não é pintura de imóvel (ex.: veículo, mó
         const missing = missingRequired(checklist)
 
         if (missing.length === 0) {
-          const closingLine = 'Perfeito! 🎉 Já tenho tudo que preciso. Deixa eu confirmar os detalhes com você:'
-          replyText = userText
-            ? await generateReactionWrap(config, userText, closingLine, null)
-            : closingLine
+          replyText = await composeReply({
+            config, history: turnHistory, data, userText, visitHint: false,
+            fixedText: 'Pronto, já tenho o que preciso. Deixa eu confirmar os detalhes com você:',
+          })
           readyForSummary = true
         } else {
-          // A pergunta e as quick_replies SEMPRE vêm da MESMA linha de
-          // agent_flow_steps — nunca podem ficar fora de sincronia (bug
-          // relatado: texto pergunta "tipo de imóvel", botões mostram
-          // "superfícies"). A IA só adiciona uma reação curta por cima,
-          // exatamente como já funciona pra o resto da jornada
-          // (generate_transition) — ela NUNCA decide qual pergunta fazer.
+          // Pergunta e botões vêm da MESMA linha de agent_flow_steps (nunca ficam
+          // fora de sincronia); a IA escreve só a abertura, a pergunta é colada por último.
           const nextStep = findStepForField(steps, missing[0].field)
           const deterministicQuestion = nextStep
             ? interpolateQuestion(nextStep.question_template, data)
@@ -675,13 +714,10 @@ A pessoa acabou de pedir algo que não é pintura de imóvel (ex.: veículo, mó
           quickReplies = nextStep?.quick_replies ?? missing[0].options ?? undefined
           multiSelectNext = nextStep?.multi_select ?? missing[0].multiSelect ?? false
 
-          const visitHint = missing[0].field === 'site_visit_preference'
-            ? ' Antes da pergunta, você pode mencionar rapidamente que isso ajuda a detalhar melhor o orçamento.'
-            : ''
+          const visitHint = !data._visit_told && evaluateVisit(visitRules, data).required
+          if (visitHint && userText) data._visit_told = true
 
-          replyText = userText
-            ? await generateReactionWrap(config, userText, deterministicQuestion, visitHint || null)
-            : deterministicQuestion
+          replyText = await composeReply({ config, history: turnHistory, data, userText, fixedText: deterministicQuestion, visitHint })
         }
       }
 

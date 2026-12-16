@@ -262,15 +262,29 @@ export function useChat() {
     return true
   }
 
+  // A visita técnica ou videochamada não é perguntada: o servidor decide pelas regras do admin e só avisamos.
+  async function refreshVisitNotice() {
+    try {
+      const { data: verdict } = await supabase.functions.invoke('agent-chat', {
+        body: { session_id: sessionId.current, message: '', history: [], action: 'evaluate_visit', collected_data: dataRef.current },
+      })
+      dataRef.current = { ...dataRef.current, visit_notice: verdict?.required ? verdict.notice : null, visit_reasons: verdict?.reasons ?? [] }
+    } catch {
+      dataRef.current = { ...dataRef.current, visit_notice: null, visit_reasons: [] }
+    }
+    setCollectedData(dataRef.current)
+  }
+
   async function showSummary() {
     if (await askMissingServiceStep()) return
+    await refreshVisitNotice()
     correctionModeRef.current = false
     reviewTargetRef.current = 'show_summary'
     goTo('show_summary')
     saveSessionState('show_summary', dataRef.current).catch(console.error)
     const summary = buildSummary(await getSteps(), dataRef.current)
     agentMessage(
-      `📋 **Resumo da sua solicitação**\n\n${summary}\n\nTudo certo? Em seguida vou pedir seu nome e e-mail para enviar o pedido aos pintores.`,
+      `📋 **Resumo da sua solicitação**\n\n${summary}\n\nTudo certo? Em seguida vou pedir seu e-mail para enviar o pedido aos pintores.`,
       [SUMMARY_OK, FIX_DATA, RESTART],
     )
   }
@@ -598,11 +612,12 @@ export function useChat() {
     const briefingData = await buildBriefing(payload.data, calc)
 
     goTo('briefing_ready')
+    const visitLine = data.visit_notice ? `\n\n🏡 ${data.visit_notice}` : ''
     const emailLine = emailSent
       ? `Quando um pintor enviar uma proposta, você será avisado pelo e-mail **${data.email}**.`
       : `⚠️ Não conseguimos enviar o e-mail de confirmação para **${data.email}**. Seu pedido está registrado: **guarde o protocolo**.`
     agentMessage(
-      `✅ **Pedido enviado com sucesso!**\n\nProtocolo: **${protocol}**\n\nSeu pedido no ${data.neighborhood} foi registrado. ${emailLine}`,
+      `✅ **Pedido enviado com sucesso!**\n\nProtocolo: **${protocol}**\n\nSeu pedido no ${data.neighborhood} foi registrado. ${emailLine}${visitLine}`,
       undefined,
       { briefing: briefingData },
     )

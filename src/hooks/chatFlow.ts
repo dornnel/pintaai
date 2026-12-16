@@ -48,10 +48,14 @@ export interface CollectedData {
   painter_neighborhoods?: string
   painter_specialties?: string
   painter_experience?: string
-  site_visit_preference?: string
   media_urls?: string[]
+  context_notes?: string[]
+  visit_notice?: string | null
+  visit_reasons?: string[]
   custom_fields?: Record<string, string>
   _partialProtocol?: string
+  _history?: { role: string; content: string }[]
+  _visit_told?: boolean
 }
 
 // Resultado do motor de orçamento (calculatePaintingBudget), retornado pela edge function save-lead
@@ -164,7 +168,6 @@ export const FIELD_LABELS: Record<string, string> = {
   neighborhood: '📍 Bairro',
   property_type: '🏠 Imóvel',
   property_scope: '🏗️ Área',
-  site_visit_preference: '🏡 Visita técnica',
   service_type: '🎨 Serviço',
   surfaces: '🖼️ Superfícies',
   area_m2: '📐 Metragem',
@@ -180,7 +183,7 @@ export const FIELD_LABELS: Record<string, string> = {
 }
 
 // Campos sintéticos (não vêm de DB steps) incluídos no resumo de confirmação
-export const SYNTHETIC_SUMMARY_FIELDS: (keyof CollectedData)[] = ['property_scope', 'site_visit_preference']
+export const SYNTHETIC_SUMMARY_FIELDS: (keyof CollectedData)[] = ['property_scope']
 
 export function prettifyFieldKey(key: string): string {
   return key.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
@@ -216,6 +219,8 @@ export function buildSummary(steps: FlowStep[], data: CollectedData): string {
   if (data.notes_media_urls?.length) {
     lines.push(`📎 Mídias extras: ${data.notes_media_urls.length} arquivo(s)`)
   }
+  if (data.context_notes?.length) lines.push(`📝 Anotado na conversa: ${data.context_notes.join('; ')}`)
+  if (data.visit_notice) lines.push('🏡 Visita técnica: o pintor vai combinar com você uma visita ou videochamada')
   return lines.join('\n')
 }
 
@@ -393,9 +398,6 @@ function conditionApplies(step: FlowStep, data: CollectedData): boolean {
   if (!step.condition_key) return true
   const actual = String((data as Record<string, unknown>)[step.condition_key] ?? '').toLowerCase()
   if (!actual) return false
-  const isExteriorApartment = step.field_key === 'site_visit_preference'
-    && actual.includes('apart') && /extern|ambas/i.test(data.property_scope ?? '')
-  if (isExteriorApartment) return true
   const clauses = (step.condition_value ?? '').split(',').map(c => c.trim().toLowerCase()).filter(Boolean)
   if (clauses.includes(`!${actual}`)) return false
   const positives = clauses.filter(c => !c.startsWith('!'))
@@ -448,7 +450,6 @@ export function applyCorrection(previous: CollectedData, next: CollectedData): C
   const result = { ...next }
   if (previous.property_type !== next.property_type) {
     delete result.property_scope
-    delete result.site_visit_preference
   } else if (previous.service_type !== next.service_type) {
     delete result.property_scope
   }
@@ -468,13 +469,13 @@ function areaToNumber(value: CollectedData['area_m2']): number | null {
 // leads.area_m2 é NUMERIC e leads.num_rooms é INTEGER: texto livre faz o insert inteiro falhar
 export function toLeadPayload(data: CollectedData) {
   const clean = Object.fromEntries(
-    Object.entries(data).filter(([key]) => !key.startsWith('_')),
+    Object.entries(data).filter(([key]) => !key.startsWith('_') && !['context_notes', 'visit_notice', 'visit_reasons'].includes(key)),
   ) as CollectedData
   const rooms = String(data.num_rooms ?? '').trim()
   const extra: Record<string, string | undefined> = {
     property_scope: data.property_scope,
-    site_visit_preference: data.site_visit_preference,
     surfaces: data.surfaces,
+    observacoes_conversa: data.context_notes?.join('; '),
     extras: data.extras,
     ambientes: rooms || undefined,
     metragem_informada: isEmpty(data.area_m2) ? undefined : String(data.area_m2),

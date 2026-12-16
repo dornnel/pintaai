@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   conditionMet, buildChecklist, missingRequired, isDiscoveryComplete, inferPropertyScope,
   matchesOption, canonicalizeEnumValue, interpolateQuestion, findStepForField, isSelectAllPhrase,
+  looksLikeName, cleanName, mergeContextNotes, firstName,
   type FlowStepRow,
 } from './flowRules'
 
@@ -19,18 +20,13 @@ const BASE_STEPS: FlowStepRow[] = [
   step({ step_key: 'property_type', field_key: 'property_type', order_index: 2, question_template: 'Que imóvel?' }),
   step({ step_key: 'neighborhood', field_key: 'neighborhood', order_index: 3, question_template: 'Bairro?' }),
   step({ step_key: 'area_m2', field_key: 'area_m2', order_index: 4, skippable: true, question_template: 'Metragem?' }),
-  step({ step_key: 'lead_name', field_key: 'name', order_index: 5, question_template: 'Nome?' }),
+  step({ step_key: 'lead_name', field_key: 'name', order_index: 0.5, question_template: 'Nome?' }),
   step({ step_key: 'media_upload', field_key: 'media_urls', order_index: 6, step_type: 'media', skippable: true, question_template: 'Fotos?' }),
   // Condicionais reais, espelhando a jornada em produção (migration 045 + admin)
   step({
     step_key: 'property_scope', field_key: 'property_scope', order_index: 2.5,
     question_template: 'Interna, externa ou ambas?',
     condition_key: 'property_type', condition_value: 'Casa,Prédio / Edifício',
-  }),
-  step({
-    step_key: 'visit_preference', field_key: 'site_visit_preference', order_index: 2.7,
-    question_template: 'Visita técnica ou a distância?',
-    condition_key: 'property_type', condition_value: '!Apartamento',
   }),
 ]
 
@@ -54,9 +50,21 @@ describe('conditionMet', () => {
 })
 
 describe('buildChecklist / missingRequired', () => {
-  it('excludes tail fields (name/email/whatsapp/confirmed) from the discovery checklist', () => {
-    const items = buildChecklist(BASE_STEPS, {})
-    expect(items.find(i => i.field === 'name')).toBeUndefined()
+  it('asks the name first and leaves e-mail, WhatsApp and confirmation out of the discovery checklist', () => {
+    const steps = [
+      ...BASE_STEPS,
+      step({ step_key: 'lead_email', field_key: 'email', order_index: 13, question_template: 'E-mail?' }),
+      step({ step_key: 'lead_whatsapp', field_key: 'whatsapp', order_index: 14, question_template: 'WhatsApp?' }),
+      step({ step_key: 'confirmation', field_key: 'confirmed', order_index: 15, question_template: 'Confirma?' }),
+    ]
+    const items = buildChecklist(steps, {})
+    expect(items[0].field).toBe('name')
+    expect(items.find(i => ['email', 'whatsapp', 'confirmed'].includes(i.field))).toBeUndefined()
+  })
+
+  it('puts a conditional step at its own position instead of the end of the list', () => {
+    const items = buildChecklist(BASE_STEPS, { name: 'Ana', service_type: 'Repintura', property_type: 'Casa' })
+    expect(items.map(i => i.field)).toEqual(['name', 'service_type', 'property_type', 'property_scope', 'neighborhood', 'area_m2'])
   })
 
   it('excludes role — it is resolved before chat_turn ever runs, never filled by it', () => {
@@ -99,21 +107,6 @@ describe('buildChecklist / missingRequired', () => {
     expect(items.find(i => i.field === 'property_scope')).toBeUndefined()
     expect(items.find(i => i.field === 'site_visit_preference')).toBeUndefined()
   })
-
-  it('requires site_visit_preference for non-apartment properties', () => {
-    const items = buildChecklist(BASE_STEPS, { property_type: 'Loja / Comércio' })
-    expect(items.find(i => i.field === 'site_visit_preference')?.required).toBe(true)
-  })
-
-  it('does not require site_visit_preference for a plain apartment', () => {
-    const items = buildChecklist(BASE_STEPS, { property_type: 'Apartamento' })
-    expect(items.find(i => i.field === 'site_visit_preference')).toBeUndefined()
-  })
-
-  it('requires site_visit_preference for an apartment whose scope covers the exterior/fachada', () => {
-    const items = buildChecklist(BASE_STEPS, { property_type: 'Apartamento', property_scope: 'Apenas externa' })
-    expect(items.find(i => i.field === 'site_visit_preference')?.required).toBe(true)
-  })
 })
 
 describe('inferPropertyScope', () => {
@@ -135,10 +128,10 @@ describe('isDiscoveryComplete', () => {
 
   it('is true once every required field (including synthetic ones) is filled', () => {
     const data = {
+      name: 'Ana',
       service_type: 'Pintura interna',
       property_type: 'Casa',
       property_scope: 'Apenas interna',
-      site_visit_preference: 'Orçamento a distância',
       neighborhood: 'Campeche',
     }
     expect(isDiscoveryComplete(BASE_STEPS, data)).toBe(true)
@@ -150,6 +143,7 @@ describe('isDiscoveryComplete', () => {
       ...BASE_STEPS,
     ]
     const data = {
+      name: 'Ana',
       service_type: 'Pintura interna',
       property_type: 'Apartamento',
       neighborhood: 'Campeche',
@@ -160,6 +154,7 @@ describe('isDiscoveryComplete', () => {
 
   it('never demands the optional area_m2 field', () => {
     const data = {
+      name: 'Ana',
       service_type: 'Pintura interna',
       property_type: 'Apartamento',
       neighborhood: 'Campeche',
@@ -304,5 +299,28 @@ describe('isSelectAllPhrase', () => {
 
   it('does not match a full sentence, only the closed set of exact phrases', () => {
     expect(isSelectAllPhrase('quero pintar tudo da minha casa')).toBe(false)
+  })
+})
+
+describe('name and context helpers', () => {
+  it('accepts a short answer as a name and rejects greetings and commands', () => {
+    expect(looksLikeName('Maria')).toBe(true)
+    expect(looksLikeName('João Pedro da Silva')).toBe(true)
+    expect(looksLikeName('oi')).toBe(false)
+    expect(looksLikeName('Bom dia')).toBe(false)
+    expect(looksLikeName('quero pintar a casa inteira agora mesmo')).toBe(false)
+    expect(looksLikeName('12345')).toBe(false)
+  })
+
+  it('cleans "meu nome é" and capitalizes', () => {
+    expect(cleanName('meu nome é carlos eduardo')).toBe('Carlos Eduardo')
+    expect(firstName({ name: 'Carlos Eduardo' })).toBe('Carlos')
+    expect(firstName({})).toBeUndefined()
+  })
+
+  it('accumulates context notes without repeating', () => {
+    const once = mergeContextNotes(undefined, ['Casa antiga', 'Tem cachorro'])
+    expect(mergeContextNotes(once, ['casa antiga', 'Pé direito alto'])).toEqual(['Casa antiga', 'Tem cachorro', 'Pé direito alto'])
+    expect(mergeContextNotes(once, 'x'.repeat(300))[2]).toHaveLength(160)
   })
 })

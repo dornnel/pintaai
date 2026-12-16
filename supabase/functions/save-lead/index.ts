@@ -2,6 +2,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2'
 import { calculatePaintingBudget, buildBudgetInput } from '../_shared/budgetEngine.ts'
 import { findNearbyPainters } from '../_shared/geo.ts'
 import { corsHeaders } from '../_shared/cors.ts'
+import { VISIT_RULES_KEY, evaluateVisit, parseVisitRules } from '../_shared/visitRules.ts'
 
 const supabase = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -117,6 +118,17 @@ Deno.serve(async (req: Request) => {
       data.num_rooms = /^\d{1,3}$/.test(rawRooms) ? Number(rawRooms) : undefined
     }
 
+    // A visita técnica/videochamada nunca é perguntada: o servidor decide pelas regras do admin.
+    const { data: visitSetting } = await supabase.from('platform_settings').select('value').eq('key', VISIT_RULES_KEY).maybeSingle()
+    const visit = evaluateVisit(parseVisitRules(visitSetting?.value), {
+      ...data, ...custom_fields, area_m2: data.area_m2 ?? custom_fields?.metragem_informada, context_notes: custom_fields?.observacoes_conversa,
+    })
+    custom_fields = {
+      ...custom_fields,
+      visita_necessaria: visit.required ? 'Visita técnica ou videochamada' : 'Não necessária',
+      ...(visit.required ? { visita_motivo: visit.reasons.join('; ') } : {}),
+    }
+
     // Final save — calcula estimativa real (se area_m2 ou num_rooms informado)
     let calc = null
     try {
@@ -183,7 +195,7 @@ Deno.serve(async (req: Request) => {
 
     // Auto-distribuição por geolocalização (se habilitada pelo superadmin)
     try {
-      await maybeAutoAssign(leadRow.id, protocol, data, calc)
+      await maybeAutoAssign(leadRow.id, protocol, data, calc, visit.required ? visit.reasons.join('; ') : null, custom_fields?.observacoes_conversa)
     } catch (err) {
       console.error('save-lead auto-assign error:', err)
     }
@@ -225,6 +237,8 @@ async function maybeAutoAssign(
   protocol: string,
   data: CollectedData,
   calc: ReturnType<typeof calculatePaintingBudget> | null,
+  visitReason: string | null,
+  conversationNotes: string | undefined,
 ): Promise<void> {
   const { data: settings } = await supabase
     .from('platform_settings')
@@ -308,6 +322,8 @@ async function maybeAutoAssign(
     (data.deadline ? `⏱ Prazo: ${data.deadline}\n` : '') +
     (data.material ? `🪣 Material: ${data.material}\n` : '') +
     `💰 Estimativa: ${priceEstimate}\n` +
+    (visitReason ? `🏡 Visita técnica ou videochamada: necessária (${visitReason})\n` : '') +
+    (conversationNotes ? `📝 Contexto da conversa: ${conversationNotes}\n` : '') +
     (data.final_notes ? `💬 Obs: ${data.final_notes}\n` : '') +
     `\nAcesse o Portal do Pintor para ver detalhes e enviar proposta.`
 

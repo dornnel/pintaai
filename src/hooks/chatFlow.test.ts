@@ -3,6 +3,7 @@ import {
   renderTemplate, inferPropertyScope, autoAdvance,
   correctionChoices, findClientStep, findMissingContactStep, findMissingServiceStep,
   isPainterIntent, matchQuickReply, toLeadPayload, applyCorrection, unrecognizedNeighborhood, isRestartRequest, RESTART,
+  buildSummary,
   type FlowStep, type CollectedData,
 } from './chatFlow'
 
@@ -102,6 +103,24 @@ describe('autoAdvance', () => {
   })
 })
 
+describe('visit notice and conversation notes', () => {
+  it('shows the visit line and the notes in the summary only when present', () => {
+    const plain = buildSummary([], { property_type: 'Casa' })
+    expect(plain).not.toContain('Visita técnica')
+    const full = buildSummary([], { visit_notice: 'x', context_notes: ['Casa antiga', 'Tem cachorro'] })
+    expect(full).toContain('Visita técnica: o pintor vai combinar com você')
+    expect(full).toContain('Anotado na conversa: Casa antiga; Tem cachorro')
+  })
+
+  it('sends notes as a custom field and keeps UI-only keys out of the lead', () => {
+    const { data, custom_fields } = toLeadPayload({ name: 'Ana', context_notes: ['Casa antiga'], visit_notice: 'x', visit_reasons: ['Casa'] })
+    expect(custom_fields.observacoes_conversa).toBe('Casa antiga')
+    expect(data).not.toHaveProperty('context_notes')
+    expect(data).not.toHaveProperty('visit_notice')
+    expect(data).not.toHaveProperty('visit_reasons')
+  })
+})
+
 describe('isRestartRequest', () => {
   it.each(['reiniciar', 'reinicar', 'Reiniciar!', 'recomeçar', 'começar de novo', 'quero começar do zero', 'novo orçamento', RESTART])(
     'restarts on "%s"', text => expect(isRestartRequest(text)).toBe(true))
@@ -125,13 +144,12 @@ describe('unrecognizedNeighborhood', () => {
 
 describe('correction and submission guards', () => {
   const area = step({ step_key: 'property_scope', field_key: 'property_scope', condition_key: 'property_type', condition_value: 'Casa' })
-  const visit = step({ step_key: 'visit_preference', field_key: 'site_visit_preference', condition_key: 'property_type', condition_value: '!Apartamento' })
-  const steps = [area, visit]
-  const data: CollectedData = { property_type: 'Casa', property_scope: 'Apenas externa', site_visit_preference: 'x' }
+  const steps = [area]
+  const data: CollectedData = { property_type: 'Casa', property_scope: 'Apenas externa' }
 
-  it('can correct conditional fields (Área, Visita técnica)', () => {
+  it('can correct conditional fields (Área)', () => {
     for (const { field } of correctionChoices(steps, data)) expect(findClientStep(steps, field)).toBeDefined()
-    expect(correctionChoices(steps, data).map(c => c.field)).toEqual(['property_scope', 'site_visit_preference'])
+    expect(correctionChoices(steps, data).map(c => c.field)).toEqual(['property_scope'])
   })
 
   it('requires name and a valid e-mail before sending', () => {
@@ -142,9 +160,9 @@ describe('correction and submission guards', () => {
 
   it('asks again for answers invalidated by a property type change', () => {
     const next = applyCorrection(data, { ...data, property_type: 'Apartamento' })
-    expect(next.site_visit_preference).toBeUndefined()
-    expect(findMissingServiceStep(steps, applyCorrection(data, { ...data, property_type: 'Loja / Comércio' }))?.field_key)
-      .toBe('site_visit_preference')
+    expect(next.property_scope).toBeUndefined()
+    expect(findMissingServiceStep(steps, applyCorrection(data, { ...data, property_type: 'Casa', service_type: 'Repintura' }))?.field_key)
+      .toBe('property_scope')
   })
 
   it('never sends free text to numeric lead columns', () => {

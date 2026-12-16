@@ -14,10 +14,8 @@ const STEPS = [
   row('neighborhood', 3, 'neighborhood', 'Qual **bairro**?', { quick_replies: ['Campeche', 'Rio Tavares', 'Outro bairro'] }),
   row('property_type', 4, 'property_type', 'Qual o **imóvel**?', { quick_replies: ['Apartamento', 'Casa'] }),
   row('property_scope', 4.5, 'property_scope', 'Interna, externa ou ambas?', { quick_replies: ['Apenas interna', 'Apenas externa'], condition_key: 'property_type', condition_value: 'Casa' }),
-  row('visit_preference', 4.7, 'site_visit_preference', 'Visita ou distância?', { quick_replies: ['📅 Quero agendar uma visita', '💻 Orçamento a distância por agora'], condition_key: 'property_type', condition_value: '!Apartamento' }),
   row('lead_name', 12.5, 'name', 'Qual o seu nome?', { step_type: 'text', validation_type: 'name' }),
   row('lead_email', 13, 'email', 'Qual o seu e-mail?', { step_type: 'text', validation_type: 'email' }),
-  row('lead_whatsapp', 14, 'whatsapp', 'E o seu WhatsApp?', { step_type: 'text', validation_type: 'phone', skippable: true }),
   row('painter_name', 1, 'name', 'Pintor, seu nome?', { branch: 'painter', step_type: 'text', validation_type: 'name' }),
   row('painter_email', 2, 'email', 'Pintor, seu e-mail?', { branch: 'painter', step_type: 'text', validation_type: 'email' }),
   row('painter_experience', 6, 'painter_experience', 'Experiência?', { branch: 'painter', quick_replies: ['1 a 3 anos'] }),
@@ -25,9 +23,10 @@ const STEPS = [
 ]
 
 const COLLECTED = {
-  neighborhood: 'Campeche', property_type: 'Casa', property_scope: 'Apenas externa',
-  site_visit_preference: '📅 Quero agendar uma visita', area_m2: '25–50 m²',
+  name: 'Maria Teste', neighborhood: 'Campeche', property_type: 'Casa', property_scope: 'Apenas externa',
+  area_m2: '25–50 m²', context_notes: ['Casa antiga'],
 }
+const VISIT_NOTICE = 'Pelo porte do serviço, o pintor vai combinar com você uma visita técnica ou videochamada para fechar o orçamento.'
 
 async function mockBackend(page: Page, saveResults: object[]) {
   const finalSaves: { data: Record<string, unknown> }[] = []
@@ -41,6 +40,7 @@ async function mockBackend(page: Page, saveResults: object[]) {
     if (url.includes('agent_flow_steps')) return json(STEPS)
     if (url.includes('/functions/v1/agent-chat')) {
       if (body.action === 'chat_turn') return json({ message: 'Já tenho tudo!', collected_data: COLLECTED, ready_for_summary: true })
+      if (body.action === 'evaluate_visit') return json({ required: true, score: 3, reasons: ['Casa ou residência'], notice: VISIT_NOTICE })
       return json({})
     }
     if (url.includes('/functions/v1/save-lead')) {
@@ -54,7 +54,7 @@ async function mockBackend(page: Page, saveResults: object[]) {
   return finalSaves
 }
 
-test('visitor corrects data, is asked name and e-mail, and only sees success after saving', async ({ page }) => {
+test('visitor is told about the visit without being asked, gives only an e-mail, and only sees success after saving', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', e => errors.push(e.message))
   const saves = await mockBackend(page, [{ protocol: 'PT-TEST', error: 'insert failed' }, { protocol: 'PT-TEST' }])
@@ -72,27 +72,23 @@ test('visitor corrects data, is asked name and e-mail, and only sees success aft
   await page.goto('/chat')
   await click('🏠 Pintura interna')
   await sees('Resumo da sua solicitação')
+  await sees(/Visita técnica: o pintor vai combinar com você/)
+  await sees('Anotado na conversa: Casa antiga')
 
   await click('✏️ Corrigir algum dado')
+  await expect(page.getByRole('button', { name: '🏡 Visita técnica', exact: true })).toHaveCount(0)
   await click('🏗️ Área')
   await sees('Interna, externa ou ambas?')
   await click('Apenas interna')
   await sees('Resumo da sua solicitação')
 
-  await click('✏️ Corrigir algum dado')
-  await click('🏡 Visita técnica')
-  await sees('Visita ou distância?')
-  await click('💻 Orçamento a distância por agora')
-
   await click('✅ Está certo, continuar')
-  await sees('Qual o seu nome?')
-  await type('Maria Teste')
+  await expect(page.getByText('Qual o seu nome?')).toHaveCount(0)
   await sees('Qual o seu e-mail?')
   await type('email-errado')
   await sees(/não parece um e-mail válido/)
   await type('Maria@Teste.com')
-  await sees('E o seu WhatsApp?')
-  await click('Pular')
+  await expect(page.getByText('E o seu WhatsApp?')).toHaveCount(0)
   await sees('Podemos enviar?')
 
   await click('✏️ Corrigir algum dado')
@@ -107,9 +103,12 @@ test('visitor corrects data, is asked name and e-mail, and only sees success aft
   await click('🔄 Tentar enviar novamente')
   await sees('Pedido enviado com sucesso!')
   await sees('maria@teste.com')
+  await sees(/uma visita técnica ou videochamada/)
 
   expect(saves).toHaveLength(2)
   expect(saves[1].data).toMatchObject({ name: 'Maria Teste', email: 'maria@teste.com', neighborhood: 'Rio Tavares', area_m2: 38 })
+  expect(saves[1].data).not.toHaveProperty('context_notes')
+  expect((saves[1] as unknown as { custom_fields: Record<string, string> }).custom_fields.observacoes_conversa).toBe('Casa antiga')
   expect(errors).toEqual([])
 })
 
