@@ -11,7 +11,7 @@ import {
   resolveNext, autoAdvance, buildSummary,
   isPainterIntent, isSkipAnswer, matchQuickReply, stepReplies, findClientStep,
   findMissingServiceStep, findMissingContactStep, correctionChoices, applyCorrection, toLeadPayload,
-  unrecognizedNeighborhood, OTHER_NEIGHBORHOOD, CONFIRM_NEIGHBORHOOD,
+  unrecognizedNeighborhood, OTHER_NEIGHBORHOOD, CONFIRM_NEIGHBORHOOD, isRestartRequest, RESTART,
 } from './chatFlow'
 
 const SESSION_KEY = 'pintae_session_id'
@@ -44,6 +44,8 @@ const RETRY_SEND = '🔄 Tentar enviar novamente'
 const FIX_DATA = '✏️ Corrigir algum dado'
 const BACK_TO_SUMMARY = '↩️ Voltar ao resumo'
 const SUMMARY_OK = '✅ Está certo, continuar'
+// Phones keep tabs alive for days, so an old conversation would otherwise still be there on return.
+const IDLE_LIMIT_MS = 30 * 60 * 1000
 
 // ─── Hook ─────────────────────────────────────────────────────────────────────
 
@@ -66,6 +68,7 @@ export function useChat() {
   const currentStateRef = useRef('init')
   const busyRef = useRef(false)
   const neighborhoodRef = useRef({ asked: false, typingName: false })
+  const lastActivityRef = useRef(0)
   const lastDiscoveryRef = useRef<{ text: string; mediaUrls?: string[] }>({ text: '' })
 
   function goTo(state: string) {
@@ -259,16 +262,30 @@ export function useChat() {
     return true
   }
 
+  // A visita técnica ou videochamada não é perguntada: o servidor decide pelas regras do admin e só avisamos.
+  async function refreshVisitNotice() {
+    try {
+      const { data: verdict } = await supabase.functions.invoke('agent-chat', {
+        body: { session_id: sessionId.current, message: '', history: [], action: 'evaluate_visit', collected_data: dataRef.current },
+      })
+      dataRef.current = { ...dataRef.current, visit_notice: verdict?.required ? verdict.notice : null, visit_reasons: verdict?.reasons ?? [] }
+    } catch {
+      dataRef.current = { ...dataRef.current, visit_notice: null, visit_reasons: [] }
+    }
+    setCollectedData(dataRef.current)
+  }
+
   async function showSummary() {
     if (await askMissingServiceStep()) return
+    await refreshVisitNotice()
     correctionModeRef.current = false
     reviewTargetRef.current = 'show_summary'
     goTo('show_summary')
     saveSessionState('show_summary', dataRef.current).catch(console.error)
     const summary = buildSummary(await getSteps(), dataRef.current)
     agentMessage(
-      `📋 **Resumo da sua solicitação**\n\n${summary}\n\nTudo certo? Em seguida vou pedir seu nome e e-mail para enviar o pedido aos pintores.`,
-      [SUMMARY_OK, FIX_DATA],
+      `📋 **Resumo da sua solicitação**\n\n${summary}\n\nTudo certo? Em seguida vou pedir seu e-mail para enviar o pedido aos pintores.`,
+      [SUMMARY_OK, FIX_DATA, RESTART],
     )
   }
 
@@ -595,11 +612,12 @@ export function useChat() {
     const briefingData = await buildBriefing(payload.data, calc)
 
     goTo('briefing_ready')
+    const visitLine = data.visit_notice ? `\n\n🏡 ${data.visit_notice}` : ''
     const emailLine = emailSent
       ? `Quando um pintor enviar uma proposta, você será avisado pelo e-mail **${data.email}**.`
       : `⚠️ Não conseguimos enviar o e-mail de confirmação para **${data.email}**. Seu pedido está registrado: **guarde o protocolo**.`
     agentMessage(
-      `✅ **Pedido enviado com sucesso!**\n\nProtocolo: **${protocol}**\n\nSeu pedido no ${data.neighborhood} foi registrado. ${emailLine}`,
+      `✅ **Pedido enviado com sucesso!**\n\nProtocolo: **${protocol}**\n\nSeu pedido no ${data.neighborhood} foi registrado. ${emailLine}${visitLine}`,
       undefined,
       { briefing: briefingData },
     )
@@ -882,8 +900,17 @@ export function useChat() {
     await commitFieldAndAdvance(steps, step, text)
   }
 
+  function isStale(): boolean {
+    return currentStateRef.current !== 'init' && Date.now() - lastActivityRef.current > IDLE_LIMIT_MS
+  }
+
   async function sendMessage(text: string, files?: File[]) {
     if (busyRef.current) return
+    if (text !== '__init__' && (isStale() || (!files?.length && isRestartRequest(text)))) {
+      reset()
+      return
+    }
+    lastActivityRef.current = Date.now()
     busyRef.current = true
     setBusy(true)
     try {
@@ -926,6 +953,14 @@ export function useChat() {
     goTo('init')
     sendMessage('__init__')
   }
+
+  useEffect(() => {
+    const onReturn = () => {
+      if (document.visibilityState === 'visible' && isStale()) reset()
+    }
+    document.addEventListener('visibilitychange', onReturn)
+    return () => document.removeEventListener('visibilitychange', onReturn)
+  })
 
   const currentStep = getStep(loadedStepsRef.current, currentState)
 

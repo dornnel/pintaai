@@ -81,3 +81,26 @@ test('painter directory renders for a visitor who cannot read painter names', as
   await page.goto('/pintores')
   await expect(page.getByText('Pintor parceiro').first()).toBeVisible()
 })
+
+test('admin can open the visit rules tab, edit a rule and save it', async ({ page }) => {
+  await mockBackend(page, true)
+  const saved: unknown[] = []
+  await page.route(/rest\/v1\/platform_settings/, async route => {
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' }
+    if (route.request().method() === 'POST') { saved.push(route.request().postDataJSON()); return route.fulfill({ status: 201, headers }) }
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
+    const rules = { threshold: 3, rules: [{ id: 'casa', label: 'Casa', field: 'property_type', op: 'contains', value: 'casa', effect: 'points', points: 3 }] }
+    return route.fulfill({ json: { value: rules }, headers })
+  })
+  await page.route(/rest\/v1\/agent_configs/, route => route.fulfill({
+    json: { id: 'c1', name: 'Agente', version: 1, active: true, system_prompt: 'x', model: 'gpt-4o', temperature: 0.7, max_tokens: 500, tools_enabled: [], skills_enabled: [] },
+    headers: { 'access-control-allow-origin': '*' },
+  }))
+  await page.goto('/admin/agent')
+  await page.getByRole('button', { name: 'Visita técnica' }).click()
+  await expect(page.getByText('não pergunta')).toBeVisible()
+  await page.getByLabel('Pontos').fill('5')
+  await page.getByRole('button', { name: 'Salvar regras' }).click()
+  await expect(page.getByRole('button', { name: 'Salvo!' }).last()).toBeVisible()
+  expect(JSON.stringify(saved)).toContain('"points":5')
+})

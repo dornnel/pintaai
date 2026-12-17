@@ -31,7 +31,7 @@ export type CollectedData = Record<string, unknown>
 // determinística antes mesmo de entrar na descoberta (role_select / detecção
 // de intenção de pintor), e name/email/whatsapp/confirmed pela cauda de
 // auth/cadastro já existente. O motor de chat_turn nunca pergunta por eles.
-export const TAIL_FIELDS = new Set(['role', 'name', 'email', 'whatsapp', 'confirmed'])
+export const TAIL_FIELDS = new Set(['role', 'email', 'whatsapp', 'confirmed'])
 
 export function isFilled(value: unknown): boolean {
   return value !== undefined && value !== null && value !== ''
@@ -221,11 +221,9 @@ function cleanLabel(template: string): string {
 // condition_key, então são avaliados aqui via conditionMet() contra os dados
 // já coletados, exatamente como a jornada os define no admin.
 export function buildChecklist(steps: FlowStepRow[], data: CollectedData): ChecklistItem[] {
-  const items: ChecklistItem[] = []
-
-  for (const step of discoverySteps(steps)) {
+  const toItem = (step: FlowStepRow): ChecklistItem => {
     const value = data[step.field_key]
-    items.push({
+    return {
       field: step.field_key,
       label: cleanLabel(step.question_template),
       required: !step.skippable,
@@ -233,44 +231,19 @@ export function buildChecklist(steps: FlowStepRow[], data: CollectedData): Check
       value,
       options: step.quick_replies,
       multiSelect: step.multi_select ?? false,
-    })
+    }
   }
 
+  // Condicionais só entram quando a condição já é decidível, e ficam na posição
+  // (order_index) que o admin definiu, não no fim da fila.
   const conditionalSteps = steps.filter(s =>
-    s.branch === 'client' && s.active && (s.enabled ?? true) && s.is_core_field && s.condition_key,
+    s.branch === 'client' && s.active && (s.enabled ?? true) && s.is_core_field && s.condition_key &&
+    !TAIL_FIELDS.has(s.field_key) && isFilled(data[s.condition_key as string]) && conditionMet(s, data),
   )
-  for (const step of conditionalSteps) {
-    if (!isFilled(data[step.condition_key as string])) continue // condição ainda não decidível
-    if (!conditionMet(step, data)) continue
-    const value = data[step.field_key]
-    items.push({
-      field: step.field_key,
-      label: cleanLabel(step.question_template),
-      required: !step.skippable,
-      filled: isFilled(value),
-      value,
-      options: step.quick_replies,
-      multiSelect: step.multi_select ?? false,
-    })
-  }
 
-  // Regra extra além da jornada configurada: um apartamento cuja área a pintar
-  // inclui a fachada/externa também precisa da pergunta de visita técnica,
-  // mesmo que o condition_key da DB (`!Apartamento`) normalmente a exclua.
-  const visitAlreadyListed = items.some(i => i.field === 'site_visit_preference')
-  if (!visitAlreadyListed && isApartamento(data.property_type) && scopeHasExterior(data.property_scope)) {
-    const visitStep = steps.find(s => s.field_key === 'site_visit_preference')
-    items.push({
-      field: 'site_visit_preference',
-      label: visitStep ? cleanLabel(visitStep.question_template) : 'Prefere visita técnica ou orçamento a distância',
-      required: true,
-      filled: isFilled(data.site_visit_preference),
-      value: data.site_visit_preference,
-      options: visitStep?.quick_replies || ['Visita técnica agendada', 'Orçamento a distância'],
-    })
-  }
-
-  return items
+  return [...discoverySteps(steps), ...conditionalSteps]
+    .sort((a, b) => a.order_index - b.order_index)
+    .map(toItem)
 }
 
 export function missingRequired(items: ChecklistItem[]): ChecklistItem[] {
@@ -294,4 +267,45 @@ export function inferPropertyScope(data: CollectedData): string | undefined {
   if (external) return 'Apenas externa'
   if (internal) return 'Apenas interna'
   return undefined
+}
+
+const NOT_A_NAME = new Set([
+  'oi', 'ola', 'bom dia', 'boa tarde', 'boa noite', 'sim', 'nao', 'ok', 'tudo bem', 'obrigado', 'obrigada',
+  'pular', 'nada', 'nenhum', 'nao sei', 'quero', 'preciso', 'help', 'ajuda', 'reiniciar',
+])
+
+const INTENT_WORDS = /\b(quero|preciso|gostaria|pintar|pintura|pintor|casa|apart\w*|parede\w*|fachada|orcamento|servico|imovel|loja|sala|predio|quanto|preco|bom|boa|tudo|sim|nao|obrigad\w*)\b/
+
+// Resposta curta e só com letras, dada quando a pergunta da vez é o nome.
+export function looksLikeName(text: string): boolean {
+  const value = text.trim()
+  if (value.length < 2 || value.length > 60 || !/^[\p{L}][\p{L}'’. -]*$/u.test(value)) return false
+  if (value.split(/\s+/).length > 4) return false
+  if (INTENT_WORDS.test(normalizeForMatch(value))) return false
+  return !NOT_A_NAME.has(normalizeForMatch(value))
+}
+
+export function cleanName(text: string): string {
+  return text.trim().replace(/^(meu nome (é|e)|me chamo|sou o|sou a|pode me chamar de|eu sou)\s+/i, '')
+    .split(/\s+/).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
+}
+
+export function firstName(data: CollectedData): string | undefined {
+  const name = String(data.name ?? '').trim().split(/\s+/)[0]
+  return name || undefined
+}
+
+// Fatos livres que a pessoa comentou ("casa antiga", "tem cachorro"): acumulam sem repetir.
+export function mergeContextNotes(existing: unknown, incoming: unknown): string[] {
+  const list = (value: unknown): string[] => (Array.isArray(value) ? value : typeof value === 'string' ? [value] : [])
+    .map(v => String(v).trim()).filter(Boolean)
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const note of [...list(existing), ...list(incoming)]) {
+    const key = normalizeForMatch(note)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    result.push(note.slice(0, 160))
+  }
+  return result.slice(-12)
 }

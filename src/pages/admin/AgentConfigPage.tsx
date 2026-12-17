@@ -3,10 +3,11 @@ import { motion } from 'motion/react'
 import {
   Save, Bot, Zap, FileText, TestTube, Loader2, CheckCircle,
   Plus, Trash2, Upload, MessageSquare, Copy, Check, HelpCircle,
-  Calculator, RefreshCw, AlertTriangle, Route, Target,
+  Calculator, RefreshCw, AlertTriangle, Route, Target, Home,
 } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
 import { JourneyBuilderTab } from './JourneyBuilderTab'
+import { VisitRulesTab } from './VisitRulesTab'
 import type { ConversationSession, BudgetPricingRule, BudgetComplexityRule } from '../../lib/types'
 
 const RECOMMENDED_PROMPT = `Você é o Koke, assistente da Pinte Rápido Floripa no chat web e WhatsApp.
@@ -87,7 +88,7 @@ export function AgentConfigPage() {
   const [testOutput, setTestOutput] = useState('')
   const [testing, setTesting] = useState(false)
   const [uploading, setUploading] = useState(false)
-  const [activeTab, setActiveTab] = useState<'prompt' | 'tools' | 'rag' | 'budget' | 'faq' | 'conversations' | 'jornada' | 'test'>('prompt')
+  const [activeTab, setActiveTab] = useState<'prompt' | 'tools' | 'rag' | 'budget' | 'faq' | 'conversations' | 'jornada' | 'visita' | 'test'>('prompt')
   const [faqItems, setFaqItems] = useState<{ question: string; answer: string }[]>([])
   const [conversations, setConversations] = useState<ConversationSession[]>([])
   const [convLoading, setConvLoading] = useState(false)
@@ -269,6 +270,7 @@ export function AgentConfigPage() {
     { id: 'faq', icon: HelpCircle, label: 'FAQ' },
     { id: 'conversations', icon: MessageSquare, label: 'Conversas' },
     { id: 'jornada', icon: Route, label: 'Jornada' },
+    { id: 'visita', icon: Home, label: 'Visita técnica' },
     { id: 'test', icon: TestTube, label: 'Testar' },
   ] as const
 
@@ -745,6 +747,8 @@ export function AgentConfigPage() {
           <JourneyBuilderTab />
         </div>
       )}
+
+      {activeTab === 'visita' && <VisitRulesTab />}
 
       {/* Test tab */}
       {activeTab === 'test' && (

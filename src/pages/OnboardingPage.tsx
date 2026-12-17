@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from 'react-router-dom'
 import { motion } from 'motion/react'
 import { Loader2 } from 'lucide-react'
 import { useAuth, getRoleHome } from '../lib/auth'
+import { supabase } from '../lib/supabase'
 import type { User as DBUser } from '../lib/types'
 
 type Role = DBUser['role']
@@ -18,6 +19,7 @@ export function OnboardingPage() {
   const navigate = useNavigate()
   const [role, setRole] = useState<Role>('customer')
   const [saving, setSaving] = useState(false)
+  const [whatsapp, setWhatsapp] = useState('')
 
   // Se não precisa de onboarding e já tem role definido, redirecionar
   if (!needsOnboarding && !saving && user?.status !== 'pending') {
@@ -27,6 +29,10 @@ export function OnboardingPage() {
   async function handleContinue() {
     setSaving(true)
     await completeOnboarding(role)
+    const digits = whatsapp.replace(/\D/g, '')
+    if (user && digits.length >= 10 && digits.length <= 13) {
+      await supabase.from('users').update({ phone: digits }).eq('id', user.id)
+    }
     if (role === 'painter') {
       navigate('/seja-pintor', { replace: true })
     } else {
@@ -77,6 +83,20 @@ export function OnboardingPage() {
               </motion.button>
             ))}
           </div>
+
+          <label className="block mb-6">
+            <span className="text-sm font-medium text-gray-700">WhatsApp com DDD <span className="text-gray-400 font-normal">(opcional)</span></span>
+            <input
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              value={whatsapp}
+              onChange={e => setWhatsapp(e.target.value)}
+              placeholder="(48) 9 9999-9999"
+              className="mt-1 w-full px-3 py-2.5 text-sm border border-gray-200 rounded-xl focus:outline-none focus:border-brand"
+            />
+            <span className="block text-xs text-gray-400 mt-1">Só para o pintor falar com você sobre o seu pedido.</span>
+          </label>
 
           <motion.button
             onClick={handleContinue}
