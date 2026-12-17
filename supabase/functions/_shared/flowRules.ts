@@ -136,6 +136,15 @@ const SELECT_ALL_PHRASES = new Set([
   'todas as opcoes', 'tudo acima', 'qualquer uma', 'qualquer um',
 ])
 
+// Resposta que vale como clique de botão: igual a uma opção, ou curta o bastante para ser só a escolha.
+// Frases longas que citam uma palavra da opção ("a fachada da minha casa, é antiga...") passam pela extração.
+export function isButtonLikeAnswer(options: string[] | null | undefined, text: string): boolean {
+  if (!options || options.length === 0) return false
+  const answer = normalizeForMatch(text)
+  if (options.some(option => normalizeForMatch(option) === answer)) return true
+  return answer.split(' ').filter(Boolean).length <= 4 && matchesOption(options, text)
+}
+
 export function isSelectAllPhrase(text: string): boolean {
   return SELECT_ALL_PHRASES.has(normalizeForMatch(text))
 }
@@ -269,6 +278,17 @@ export function inferPropertyScope(data: CollectedData): string | undefined {
   return undefined
 }
 
+const NOT_A_PROPERTY = 'carro|moto|motocicleta|caminhao|bicicleta|barco|lancha|jet ?ski|aviao|geladeira|fogao|sofa|guarda roupa|celular|notebook|computador|televisao|tv|cachorro|gato|pet|unha|cabelo|rosto|quadro|tela'
+const DETERMINER = '(?:(?:o|a|os|as|um|uma|uns|umas|meu|minha|meus|minhas|seu|sua|de|do|da|dos|das)\\s+){0,2}'
+const PAINT_OBJECT = new RegExp(`\\b(?:pint\\w*|repint\\w*|tint\\w*)\\s+${DETERMINER}(?:${NOT_A_PROPERTY})\\b`)
+const OBJECT_NEEDS_PAINT = new RegExp(`\\b(?:${NOT_A_PROPERTY})\\s+(?:precisa\\s+de|quer|esta\\s+precisando\\s+de)\\s+(?:uma\\s+)?pintura`)
+
+// Fora de escopo só quando o que a pessoa quer pintar não é imóvel; citar um bicho ou um carro de passagem não conta.
+export function isOutOfScopeRequest(text: string): boolean {
+  const plain = normalizeForMatch(text)
+  return PAINT_OBJECT.test(plain) || OBJECT_NEEDS_PAINT.test(plain)
+}
+
 const NOT_A_NAME = new Set([
   'oi', 'ola', 'bom dia', 'boa tarde', 'boa noite', 'sim', 'nao', 'ok', 'tudo bem', 'obrigado', 'obrigada',
   'pular', 'nada', 'nenhum', 'nao sei', 'quero', 'preciso', 'help', 'ajuda', 'reiniciar',
@@ -293,6 +313,13 @@ export function cleanName(text: string): string {
 export function firstName(data: CollectedData): string | undefined {
   const name = String(data.name ?? '').trim().split(/\s+/)[0]
   return name || undefined
+}
+
+// Descarta a abertura da IA quando ela só repete a pergunta que será colada logo depois.
+export function repeatsQuestion(leadIn: string, question: string): boolean {
+  const a = normalizeForMatch(leadIn).replace(/\s+/g, ' ').trim()
+  const b = normalizeForMatch(question).replace(/\s+/g, ' ').trim()
+  return a.length === 0 || b.includes(a) || a.includes(b)
 }
 
 // Fatos livres que a pessoa comentou ("casa antiga", "tem cachorro"): acumulam sem repetir.

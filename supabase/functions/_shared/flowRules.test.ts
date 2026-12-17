@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   conditionMet, buildChecklist, missingRequired, isDiscoveryComplete, inferPropertyScope,
   matchesOption, canonicalizeEnumValue, interpolateQuestion, findStepForField, isSelectAllPhrase,
-  looksLikeName, cleanName, mergeContextNotes, firstName,
+  looksLikeName, cleanName, mergeContextNotes, firstName, isOutOfScopeRequest, repeatsQuestion, isButtonLikeAnswer,
   type FlowStepRow,
 } from './flowRules'
 
@@ -299,6 +299,39 @@ describe('isSelectAllPhrase', () => {
 
   it('does not match a full sentence, only the closed set of exact phrases', () => {
     expect(isSelectAllPhrase('quero pintar tudo da minha casa')).toBe(false)
+  })
+})
+
+describe('isOutOfScopeRequest', () => {
+  it.each(['quero pintar meu carro', 'preciso pintar uma moto', 'vocês pintam sofá?', 'quero pintar meu cabelo', 'meu carro precisa de pintura'])(
+    'refuses "%s"', text => expect(isOutOfScopeRequest(text)).toBe(true))
+
+  it.each([
+    'quero pintar a casa, tenho um cachorro',
+    'o gato mora lá, preciso pintar o quarto',
+    'minha casa tem garagem com carro, quero pintar a fachada',
+    'Pintura interna',
+  ])('keeps "%s" in scope', text => expect(isOutOfScopeRequest(text)).toBe(false))
+})
+
+describe('isButtonLikeAnswer', () => {
+  const services = ['Pintura interna', 'Fachada / Externa', 'Textura / Grafiato']
+
+  it('treats exact options and short answers as button clicks', () => {
+    expect(isButtonLikeAnswer(services, 'Fachada / Externa')).toBe(true)
+    expect(isButtonLikeAnswer(services, 'fachada')).toBe(true)
+    expect(isButtonLikeAnswer(['🔴 Urgente – o quanto antes'], '🔴 Urgente – o quanto antes')).toBe(true)
+  })
+
+  it('sends long messages that merely mention an option to the extraction', () => {
+    expect(isButtonLikeAnswer(services, 'Quero pintar a fachada da minha casa, ela é antiga e tenho um cachorro')).toBe(false)
+  })
+})
+
+describe('repeatsQuestion', () => {
+  it('drops an opening that only repeats the next question', () => {
+    expect(repeatsQuestion('😊 Pra começar...', 'Pra começar, como posso te chamar? 😊')).toBe(true)
+    expect(repeatsQuestion('Legal, uma casa antiga!', 'Qual é o tipo de imóvel?')).toBe(false)
   })
 })
 

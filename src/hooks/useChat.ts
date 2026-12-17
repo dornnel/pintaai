@@ -293,7 +293,7 @@ export function useChat() {
     if (await askMissingServiceStep()) return
     const steps = await getSteps()
     const missing = findMissingContactStep(steps, dataRef.current)
-    if (missing) { await askStep(missing); return }
+    if (missing) { correctionModeRef.current = true; await askStep(missing); return }
     correctionModeRef.current = false
     reviewTargetRef.current = 'confirmation'
     const step = findClientStep(steps, 'confirmed')
@@ -303,8 +303,7 @@ export function useChat() {
 
   async function startContact() {
     reviewTargetRef.current = 'confirmation'
-    const nameStep = findClientStep(await getSteps(), 'name')
-    await advanceToState(nameStep?.step_key ?? 'confirmation', dataRef.current)
+    await showConfirmation()
   }
 
   // ── Avança para o próximo step (aplica auto-skip e transição via IA) ────────
