@@ -3,9 +3,9 @@ import { createClient } from 'npm:@supabase/supabase-js@2'
 import { corsHeaders } from '../_shared/cors.ts'
 import { identifyCaller, isAdmin, supabaseSources } from '../_shared/caller.ts'
 import {
-  type FlowStepRow, buildChecklist, missingRequired, inferPropertyScope, isFilled, matchesOption,
+  type FlowStepRow, buildChecklist, missingRequired, inferPropertyScope, isFilled,
   canonicalizeEnumValue, findStepForField, interpolateQuestion, isSelectAllPhrase,
-  looksLikeName, cleanName, firstName, mergeContextNotes,
+  looksLikeName, cleanName, firstName, mergeContextNotes, isOutOfScopeRequest, repeatsQuestion, isButtonLikeAnswer,
 } from '../_shared/flowRules.ts'
 import { VISIT_RULES_KEY, evaluateVisit, parseVisitRules } from '../_shared/visitRules.ts'
 
@@ -158,7 +158,7 @@ Você escreve só a PARTE INICIAL da mensagem. Logo depois dela o sistema cola a
 - Responda de verdade ao que a pessoa acabou de dizer. Se ela perguntou algo (atendimento, como funciona, prazo), responda direto e com honestidade. Se comentou algo do imóvel ou da situação, mostre que entendeu e use o que ela contou.
 - Se foi só a resposta objetiva (clicou numa opção), reconheça em poucas palavras, de forma natural e diferente a cada vez. Evite repetir "Entendi" ou "Ótimo". Pode lembrar um detalhe que ela já contou antes.
 - No máximo 2 frases curtas, PT-BR, tom caloroso e simples de quem é de Florianópolis. No máximo 1 emoji. Use o primeiro nome só de vez em quando.
-- Nunca prometa preço, prazo de execução nem disponibilidade de pintor. Nunca peça WhatsApp. Nunca pergunte se a pessoa quer visita.
+- Atendemos Florianópolis. Nunca prometa preço, prazo de execução nem disponibilidade de pintor. Nunca peça WhatsApp. Nunca pergunte se a pessoa quer visita.
 - Se a mensagem fugiu do assunto, acolha em uma frase e siga em frente.
 Responda só com o texto, sem aspas e sem pergunta.`
 
@@ -204,7 +204,7 @@ async function composeReply(opts: {
       ],
     })
     const leadIn = stripQuestions(resp.choices[0].message.content?.trim() || '')
-    return leadIn ? `${leadIn}\n\n${fixedText}` : fixedText
+    return leadIn && !repeatsQuestion(leadIn, fixedText) ? `${leadIn}\n\n${fixedText}` : fixedText
   } catch {
     return fixedText
   }
@@ -520,7 +520,7 @@ Exemplos:
       if (userText && currentField?.multiSelect && currentField.options?.length && isSelectAllPhrase(userText)) {
         data[currentField.field] = currentField.options.join(' + ')
         shortCircuited = true
-      } else if (userText && currentField && matchesOption(currentField.options, userText)) {
+      } else if (userText && currentField && isButtonLikeAnswer(currentField.options, userText)) {
         shortCircuited = true
         // Múltipla escolha: preserva a frase composta como digitada (ex.:
         // "paredes e portas") — canonicalizar colapsaria pra um único item.
@@ -539,8 +539,7 @@ Exemplos:
       // Rede de segurança determinística: pros casos mais óbvios de fora de
       // escopo (veículos, móveis, eletrônicos), nem depende do juízo do
       // modelo — só roda se o curto-circuito acima não já resolveu a mensagem.
-      const OUT_OF_SCOPE_PATTERN = /\b(carro|moto(cicleta)?|caminh[aã]o|bicicleta|barco|lancha|jet\s?ski|avi[aã]o|geladeira|fog[aã]o|sof[aá]|guarda[\s-]?roupa|celular|notebook|computador|televis[aã]o|\btv\b|cachorro|gato|pet)\b/i
-      if (!shortCircuited && OUT_OF_SCOPE_PATTERN.test(userText)) outOfScope = true
+      if (!shortCircuited && isOutOfScopeRequest(userText)) outOfScope = true
 
       // Passo 1 — extração estruturada (só roda se sobrou texto livre novo
       // pra interpretar, isto é, não foi resolvido pelo curto-circuito nem
@@ -609,6 +608,8 @@ Exemplos:
 IMPORTANTE: extraia QUALQUER campo que a mensagem mencionar claramente — bairro, tipo de imóvel, prazo, etc. — mesmo que não seja sobre "a pergunta atual" informada abaixo. A pergunta atual é só contexto pra interpretar respostas curtas/ambíguas (tipo "Urgente" sozinho); ela NUNCA deve te impedir de registrar outro dado óbvio que apareça na mesma mensagem (ex.: a pergunta atual pode ser sobre tipo de serviço, mas se a pessoa disser "Rio Tavares", isso É um bairro e deve ser extraído mesmo assim).
 
 ${PROPERTY_TYPE_SYNONYMS}${buildTudoInstruction(currentField)}
+
+SEMPRE que a pessoa contar algo extra sobre o imóvel ou a situação que não cabe nos outros campos (imóvel antigo, tem cachorro ou criança, mora idoso, pé direito alto, acesso difícil, móveis grandes, horário restrito), chame update_lead_data com context_notes, mesmo que a mensagem também traga outros dados. Cada nota é uma frase curta, sem repetir o que já foi registrado.
 
 Se a mensagem não contiver nenhum dado novo reconhecível (ex.: só uma saudação, ou algo vago sem relação com pintura), não chame função nenhuma — é melhor não extrair nada do que inventar ou adivinhar um valor.`,
             },
