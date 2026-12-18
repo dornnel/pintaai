@@ -24,6 +24,7 @@ interface Lead {
   source: string; service_interest?: string; neighborhood?: string
   property_type?: string; wall_condition?: string; deadline?: string; material?: string
   final_notes?: string; media_urls?: string[]; notes_media_urls?: string[]
+  custom_fields?: Record<string, unknown> | null
   ai_briefing?: string; ai_price_min?: number; ai_price_max?: number
   ai_sentiment?: string; ai_client_profile?: string
   email_confirmation_sent?: boolean; sent_to_painters_at?: string
@@ -453,6 +454,18 @@ export function LeadDetailPage() {
                 <p className="text-xs text-blue-700 font-bold mb-0.5">💭 Cliente espera pagar (faixa informada por ele)</p>
                 <p className="text-sm font-medium text-gray-800">{lead.estimated_budget}</p>
                 <p className="text-[10px] text-blue-500 mt-0.5">Não é a estimativa técnica — veja "Estimativa calculada" abaixo.</p>
+              </div>
+            )}
+            {lead.custom_fields?.visita_necessaria === 'Visita técnica ou videochamada' && (
+              <div className="mt-4 bg-orange-50 border border-orange-100 rounded-xl px-4 py-3">
+                <p className="text-xs font-bold text-orange-700 mb-1">🏡 Visita técnica ou videochamada necessária</p>
+                {typeof lead.custom_fields.visita_motivo === 'string' && <p className="text-sm text-gray-700">Motivo: {lead.custom_fields.visita_motivo}</p>}
+              </div>
+            )}
+            {typeof lead.custom_fields?.observacoes_conversa === 'string' && lead.custom_fields.observacoes_conversa && (
+              <div className="mt-4 bg-yellow-50 border border-yellow-100 rounded-xl px-4 py-3">
+                <p className="text-xs font-bold text-yellow-700 mb-1">📝 Anotado na conversa</p>
+                <p className="text-sm text-gray-700">{lead.custom_fields.observacoes_conversa}</p>
               </div>
             )}
             {lead.final_notes && (
